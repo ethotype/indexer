@@ -21,10 +21,10 @@ export async function checker({ program, folder, cache }) {
   await new Promise(done => server.listen(0, '127.0.0.1', done))
   const env = { ...process.env, ETH_RPC_URL: `http://127.0.0.1:${server.address().port}`, ETHOTYPE_BLOCKS: folder, ETHOTYPE_GATEWAYS: 'none', ETHOTYPE_NOTICES: 'none', ...cache ? { XDG_CACHE_HOME: cache } : {} }
   const run = args => new Promise(done => execFile(program, args, { env, cwd: folder, timeout: 400000, maxBuffer: 1 << 22 }, (error, out) => done(error?.code === 'ENOENT' ? null : out)))
-  const version = (await run(['--version']))?.match(/checker (\w+)/)?.[1]
+  const said = await run(['--version']), version = said?.match(/checker (\w+)/)?.[1]
   if (!version) throw Error(`${program} did not answer. Install it with npm install -g ethotype`)
   return {
-    version, close: () => server.close(),
+    version, lean: said.match(/lean4:v([\w.-]+)/)?.[1] || '', close: () => server.close(),
     /** true: Lean accepts the proof. false: the tool says that it is not valid. null: this could not be found out. */
     async accepts(proof, bytes, inputs) {
       if (proof.premises.length || inputs.some(i => i.startsWith('code:'))) return null

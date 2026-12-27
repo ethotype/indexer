@@ -1,6 +1,7 @@
-// Writes blocks in the formats of Ethotype: canonical JSON for a root and a list of checks, DAG-CBOR for an index.
+// Writes blocks in the formats of Ethotype: a document with its pages, and for 0.3 a root and an index.
 import { createHash } from 'node:crypto'
 import { base32, unbase32, join } from './read.js'
+import { Link, PAGES, encode, rows } from './document.js'
 
 const RAW = 0x55, DAG = 0x71
 export const cid = (data, codec = RAW) => base32(join([1, codec, 0x12, 32], createHash('sha256').update(data).digest()))
@@ -23,4 +24,33 @@ export function index(proofs) {
   const flat = p => p.length && typeof p[0] !== 'number' && !(p instanceof Uint8Array) ? p.flatMap(flat) : [p]
   const data = Buffer.from(join(...flat(parts)))
   return { cid: cid(data, DAG), data }
+}
+
+const dag = value => { const data = Buffer.from(encode(value)); return { cid: cid(data, DAG), data } }
+/** So many proofs always fit into one page, and so many bytes a document has before its proofs move into a page. */
+export const PAGE = 4000, FULL = 1 << 18
+const page = list => ({ ...dag({ format: 'pcc-page-v1', proofs: rows(list) }), proofs: list })
+const parts = list => Array.from({ length: Math.ceil(list.length / PAGE) }, (_, i) => page(list.slice(i * PAGE, (i + 1) * PAGE)))
+/**
+ * proofs: what to list, at most PAGE * PAGES. old: the pages so far, [{ cid, proofs }]. more: further keys.
+ * blocks: gives the blocks to bring along, the most useful first, until there is no room.
+ * A page stays as it is until one of its proofs goes, so a reader loads it once.
+ */
+export function document(proofs, { old = [], more = {}, blocks = [] } = {}) {
+  const want = new Set(proofs.map(x => x.cid))
+  let pages = old.map(p => { const left = p.proofs.filter(x => want.delete(x.cid)); return left.length === p.proofs.length ? p : left.length ? page(left) : null }).filter(Boolean)
+  let rest = proofs.filter(x => want.has(x.cid))
+  const make = blocks => dag({ format: 'pcc-root-v2', ...more, proofs: rest.length ? rows(rest) : undefined, older: pages.length ? pages.map(p => new Link(p.cid)) : undefined, blocks: blocks.length ? blocks : undefined })
+  let bare = make([])
+  if (bare.data.length > FULL) { pages = [...parts(rest), ...pages]; rest = [] }
+  while (pages.length > PAGES) {
+    const small = pages.toSorted((a, b) => a.proofs.length - b.proofs.length).slice(0, 2), both = small.flatMap(p => p.proofs)
+    if (both.length <= PAGE) pages = [page(both), ...pages.filter(p => !small.includes(p))]
+    else { pages = parts(pages.flatMap(p => p.proofs)); break }
+  }
+  bare = make([])
+  const inside = []
+  let room = FULL - bare.data.length - 16
+  for (const b of blocks) { if (room < 256) break; if (b.length + 5 <= room) { inside.push(b); room -= b.length + 5 } }
+  return { ...inside.length ? make(inside) : bare, pages }
 }

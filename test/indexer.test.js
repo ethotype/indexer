@@ -1,67 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
-import { spawn, execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { promisify } from 'node:util'
+import { spawn } from 'node:child_process'
 import * as read from '../read.js'
 import * as write from '../write.js'
 import { table, page } from '../feed.js'
-import { createServer } from 'node:http'
-
-const here = import.meta.dirname, base = fs.mkdtempSync(path.join(os.tmpdir(), 'indexer-')), program = path.join(here, 'ethotype.mjs')
-const sha = b => createHash('sha256').update(b).digest('hex')
-// Ports that are free now
-const taken = await Promise.all(Array.from({ length: 24 }, () => new Promise(done => { const s = createServer().listen(0, () => done(s)) })))
-const ports = taken.map(s => s.address().port)
-await Promise.all(taken.map(s => new Promise(done => s.close(done))))
-const running = []
-test.after(() => { running.forEach(p => p.kill()); fs.rmSync(base, { recursive: true }) })
-
-const host = path.join(base, 'host'), blocks = path.join(host, 'public/ipfs')
-fs.mkdirSync(blocks, { recursive: true })
-const put = (data, codec) => { data = Buffer.from(data); const cid = write.cid(data, codec); fs.writeFileSync(path.join(blocks, cid), data); return cid }
-const tag = cid => Buffer.concat([Buffer.from([0xd8, 0x2a, 0x58, 0x25, 0]), read.unbase32(cid.slice(1))])
-const model = put([0xa1, 0x65, ...Buffer.from('parts'), 0x80], 0x71)
-const rule = (name, head = 'pcc-rule-v1') => put(Buffer.concat([Buffer.from([0xa2, 0x65]), Buffer.from('model'), tag(model), Buffer.from([0x69]), Buffer.from('predicate'), tag(put(`${head}\nc ${name}`))]), 0x71)
-const proof = (claim, of, code, truth, share = true) => {
-  if (share) put(code)
-  return { rule: of, contract: sha(code), cid: put(zlib.deflateSync(`pcc-proof-v1 ${claim} ${of} ${code.length} ${sha(code)} - -\n${truth}`)) }
-}
-function publisher(rules, proofs) {
-  const map = {}
-  for (const x of proofs) (map[x.rule] ??= {})[x.contract] = x.cid
-  const list = write.index(map), put2 = ({ cid, data }) => { fs.writeFileSync(path.join(blocks, cid), data); return cid }
-  put2(list)
-  const catalog = put2(write.json({ format: 'pcc-catalog-v1', properties: Object.fromEntries(Object.entries(rules).map(([k, cid]) => [k, { cid }])) }))
-  return put2(write.json({ format: 'pcc-root-v1', rules: catalog, proofs: [list.cid] }))
-}
-
-function indexer(name, config) {
-  const folder = path.join(base, name)
-  fs.mkdirSync(folder, { recursive: true })
-  const mine = { program, port: ports.pop(), watch: false, services: [], gateways: [], ...config }
-  fs.writeFileSync(path.join(folder, 'indexer.json'), JSON.stringify(mine))
-  const file = p => fs.readFileSync(path.join(folder, p), 'utf8')
-  return {
-    folder, url: `http://127.0.0.1:${mine.port}`, file,
-    run: async () => (await promisify(execFile)('node', [path.join(here, '../indexer.js'), 'run', folder])).stdout,
-    root: () => file('public/root').trim().replace('ipfs://', ''),
-    calls: () => fs.existsSync(path.join(folder, 'calls')) ? file('calls').trim().split('\n') : [],
-    block: cid => JSON.parse(file('public/ipfs/' + cid)),
-    checks() { return this.block(this.block(this.root()).checks) },
-    listed() { return this.block(this.root()).proofs.flatMap(c => Object.values(read.cbor(fs.readFileSync(path.join(folder, 'public/ipfs', c))).proofs).flatMap(Object.values)) }
-  }
-}
-async function serve(folder, at) {
-  const code = `import {open} from ${JSON.stringify(path.join(here, '../indexer.js'))}; const i = await open(${JSON.stringify(folder)}); await i.serve(${at}); console.log('up')`
-  const p = spawn('node', ['--input-type=module', '-e', code]); running.push(p)
-  await new Promise(done => p.stdout.once('data', done))
-  return p
-}
+import { decode, encode, Link } from '../document.js'
+import { base, here, sha, ports, running, host, rule, proof, publisher, indexer, serve, chain, until, ethereumPort } from './help.js'
 
 const size = rule('size'), owner = rule('owner', 'pcc-rule-v1 storage:0 wallet:signer')
 const good = proof('PASS', size, Buffer.from('6001', 'hex'), 'true'), bad = proof('PASS', size, Buffer.from('6002', 'hex'), 'false')
@@ -69,7 +16,6 @@ const live = proof('IFF', owner, Buffer.from('6003', 'hex'), 'true'), secret = p
 const crash = proof('PASS', size, Buffer.from('6005', 'hex'), 'crash')
 const junk = Array.from({ length: 30 }, (_, i) => proof('PASS', size, Buffer.from([0x60, 0x10, i]), 'true'))
 const chosen = publisher({ size, owner }, [good, bad, live, secret, crash]), stranger = publisher({}, junk)
-fs.writeFileSync(path.join(host, 'indexer.json'), '{}')
 const hostPort = ports.pop(), gateways = [`http://127.0.0.1:${hostPort}`]
 const server = await serve(host, hostPort)
 
@@ -101,6 +47,7 @@ test('two indexers that chose the same get the same root', async () => {
   const b = indexer('b', { check: [chosen], list: [stranger], gateways })
   await b.run(); await b.run()
   assert.equal(b.root(), a.root())
+  assert.deepEqual(b.document(), a.document())
 })
 test('copies from another indexer when the publisher is gone, and sees where they differ', async () => {
   const one = await serve(a.folder, Number(a.url.split(':')[2]))
@@ -113,35 +60,20 @@ test('copies from another indexer when the publisher is gone, and sees where the
   const root = a.block(a.root()), lie = write.json({ ...a.checks(), accepted: [bad.cid], refused: [good.cid] }), top = write.json({ ...root, checks: lie.cid })
   for (const x of [lie, top]) fs.writeFileSync(path.join(a.folder, 'public/ipfs', x.cid), x.data)
   fs.writeFileSync(path.join(a.folder, 'public/root'), 'ipfs://' + top.cid)
+  const { checks, ...rest } = decode(a.document()), honest = a.document()
+  fs.writeFileSync(path.join(a.folder, 'public/document'), encode({ ...rest, checks: new Link(lie.cid) }))
+  said = await c.run()
+  assert.match(said, /another one for 2/)
+  // One of 0.3 has only a root
+  fs.unlinkSync(path.join(a.folder, 'public/document')); fs.unlinkSync(path.join(c.folder, 'public/document'))
   said = await c.run()
   assert.match(said, /another one for 2/)
   assert.match(said, new RegExp(bad.cid + ' is accepted there and refused here'))
   assert.match(said, new RegExp(good.cid + ' is refused there and accepted here'))
   assert.deepEqual(c.checks().accepted, [good, live].map(x => x.cid).sort(), 'and takes over nothing')
+  fs.writeFileSync(path.join(a.folder, 'public/document'), honest)
   one.kill()
 })
-// A stand-in for Ethereum: names with a record, contracts and the log
-const chain = { records: {}, codes: {}, logs: [] }, W = n => n.toString(16).padStart(64, '0'), pad = h => h.padEnd(Math.ceil(h.length / 64) * 64, '0')
-const abi = h => W(32) + W(h.length / 2) + pad(h)
-const wire = name => name.split('.').map(l => l.length.toString(16).padStart(2, '0') + Buffer.from(l).toString('hex')).join('') + '00'
-const answers = {
-  eth_blockNumber: () => '0x' + (26721000 + 50).toString(16), eth_getCode: ([a]) => '0x' + (chain.codes[a.toLowerCase()] || ''),
-  eth_getLogs: ([{ topics }]) => { assert.equal(topics[2], '0x87ef8a99d159d868c9cba060bec7dde91443534383c6b69a5dbc5344f257f57d'); return chain.logs.map(name => ({ transactionHash: name, topics: [topics[0][0], '0x1', topics[2]] })) },
-  eth_getTransactionByHash: ([name]) => ({ input: '0xac9650d8' + W(32) + wire(name) + W(7) }),
-  eth_call: ([{ data }]) => { const name = Object.keys(chain.records).find(n => data.includes(wire(n))); return '0x' + W(64) + W(0) + pad(W(abi(name ? Buffer.from(chain.records[name]).toString('hex') : '').length / 2) + abi(name ? Buffer.from(chain.records[name]).toString('hex') : '')) }
-}
-const ethereum = createServer(async (request, response) => {
-  if (request.method === 'GET') return response.end(JSON.stringify({ compilation: { name: 'Vault' } }))
-  let body = ''
-  for await (const part of request) body += part
-  const { id, method, params } = JSON.parse(body)
-  response.end(JSON.stringify({ jsonrpc: '2.0', id, result: answers[method](params) }))
-})
-const ethereumPort = ports.pop()
-await new Promise(done => ethereum.listen(ethereumPort, '127.0.0.1', done))
-test.after(() => ethereum.close())
-const until = async (get, fits) => { for (let i = 0; i < 80; i++) { try { const v = await get(); if (fits(v)) return v } catch {} await new Promise(d => setTimeout(d, 100)) } throw Error('did not happen') }
-
 test('finds a new name in the log of Ethereum and lists it without a check', async () => {
   const again = ports.pop(), back = await serve(host, again), services = [`http://127.0.0.1:${ethereumPort}`]
   chain.records['writer.eth'] = 'ipfs://' + chosen; chain.logs.push('writer.eth', 'junk.eth')

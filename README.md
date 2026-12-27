@@ -23,7 +23,13 @@ For a domain, or to name the address of your contract:
 curl https://ethoindex.winterlock.app/add -d '{"name": "example.org", "contracts": ["0x6B17…"]}'
 ```
 
-- Whoever publishes a proof first gets the credit. A copy does not change that.
+Without a name, send a document that has the proof inside. Its rule has to be published under a name:
+
+```sh
+curl https://ethoindex.winterlock.app/document --data-binary @proof.cbor
+```
+
+- Whoever publishes a proof first gets the credit. A copy does not change that. A proof without a name waits for one.
 - One publisher gets at most three rows on a page. All of them are on their own page.
 
 ## Ask it
@@ -32,8 +38,9 @@ curl https://ethoindex.winterlock.app/add -d '{"name": "example.org", "contracts
 |---|---|
 | `/feed` | New proofs, rules that wait for a proof, and publishers |
 | `/feed?q=transfer` | Search. Also `rule=CID`, `contract=SHA256`, `by=NAME` and `skip=40` |
+| `/document` | Its own document, with every proof that it lists |
 | `/ipfs/CID` | Every block it has, also when the publisher is offline |
-| `/root` | Its own root, for other indexers |
+| `/root` | The same list as a root of Ethotype 0.3 |
 
 ## Choose what to check
 
@@ -74,17 +81,17 @@ certbot --nginx -d ethoindex.winterlock.app
 
 ## What it publishes
 
-A root like that of every publisher, `pcc-root-v1`, with a list of proofs, `pcc-index-v1`, and one more entry, `checks`:
+A document like that of every publisher, `pcc-root-v2`, with up to four proofs for each rule and contract. Older proofs move into pages, `pcc-page-v1`, which change only when a proof in them goes. One more entry, `checks`, links its notes:
 
 ```json
-{"accepted":["bafkrei…"],"checker":"382a8248970f","format":"pcc-checks-v1","read":{"johba37.eth":"bafkrei…"},"refused":["bafkrei…"]}
+{"accepted":["bafkrei…"],"checker":"3d42af42ff2d","format":"pcc-checks-v1","read":{"johba37.eth":"bafyrei…"},"refused":["bafkrei…"]}
 ```
 
 - `accepted`: Lean accepted these proofs. What each one proves is in its first line.
 - `refused`: the check failed twice.
-- `checker`: the version from `ethotype --version`. Answers are compared only between equal versions.
-- `read`: the names and the roots that were read, so anybody can repeat it.
+- `checker`: the version from `ethotype --version`. Answers are compared only between equal versions. If `ethotype.eth` calls this version wrong, nothing counts as accepted until there is a newer one.
+- `read`: the names and what they led to, so anybody can repeat it.
 
-Two indexers that read the same names and check the same proofs publish the same root. `ethotype check` never reads this list.
+Two indexers that read the same names and check the same proofs come to the same answers. `ethotype check` never reads the notes.
 
 [MIT](LICENSE)

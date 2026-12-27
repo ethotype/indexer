@@ -7,6 +7,7 @@ import { createServer } from 'node:http'
 import * as read from './read.js'
 import * as write from './write.js'
 import * as discover from './discover.js'
+import { Link, SAME, PAGES, open as unfold, openPage, listed, fits } from './document.js'
 import { table, page, owner } from './feed.js'
 import { checker } from './check.js'
 
@@ -14,7 +15,8 @@ const DEFAULTS = { check: [], list: [], hide: [], peers: [], contracts: [], prog
 const EACH = 1000, RULES = 200          // what one name can list
 const AT_ONCE = 100                     // new proofs that are read for a name in one round
 const NAMES = 10000, OF_ONE = 20        // names in all, and of one owner such as example.org
-const PER_INDEX = 5000, INDEXES = 4
+const PER_INDEX = 5000, INDEXES = 4     // of a root for 0.3
+const SENT = 1000, OF_SENT = 100        // documents that came without a name, and proofs of one of them
 const HOUR = 3600, ADDS = 30            // requests to look at a name, in a minute
 
 const say = (...words) => console.log(...words)
@@ -33,19 +35,25 @@ export async function open(folder) {
   const place = cid => path.join(blocks, cid)
   const save = (file, data) => { fs.writeFileSync(file + '.new', data); fs.renameSync(file + '.new', file) }
   let space = fs.readdirSync(blocks).reduce((n, f) => n + fs.statSync(place(f)).size, 0)
-  const keep = (cid, data) => { if (!fs.existsSync(place(cid))) { save(place(cid), data); space += data.length } }
+  const here = new Set(fs.readdirSync(blocks))
+  const keep = (cid, data) => { if (!fs.existsSync(place(cid))) { save(place(cid), data); space += data.length } here.add(cid) }
   read.files.get = cid => fs.existsSync(place(cid)) ? fs.readFileSync(place(cid)) : null
   read.files.put = (cid, data) => { if (space < config.space * 1e6) keep(cid, data); return true }
   if (config.services) read.RPCS.splice(0, 9, ...config.services)
   if (config.gateways) read.GATEWAYS.splice(0, 9, ...config.gateways)
   read.GATEWAYS.push(...config.peers)
 
-  const state = { checker: '', accepted: [], failed: {}, names: {}, proofs: {}, rules: {}, contracts: {}, ...fs.existsSync(at) ? JSON.parse(fs.readFileSync(at)) : {} }
+  const state = { checker: '', lean: '', accepted: [], failed: {}, names: {}, proofs: {}, rules: {}, contracts: {}, own: {}, ...fs.existsSync(at) ? JSON.parse(fs.readFileSync(at)) : {} }
   const accepted = new Set(state.accepted), later = new Map(), publishers = new Map(), others = new Map()
   const chosen = new Set(config.check), hidden = name => config.hide.some(h => name === h || name.endsWith('.' + h))
   // A program that accepts nothing at all is the wrong one, so its refusals do not count
   const refused = () => new Set(accepted.size ? Object.keys(state.failed).filter(cid => state.failed[cid] > 1) : [])
   const store = () => { state.accepted = [...accepted].sort(); save(at, JSON.stringify(state)) }
+  // Nobody vouches for a document that came without a name. Its ID stands in for one.
+  const unnamed = name => read.isCid(name) && !chosen.has(name) && !config.list.includes(name)
+  // Whatever a program accepted counts for nothing once the protocol calls this program wrong
+  const wrong = () => publishers.get(read.HOME)?.replaced.find(r => r.kind === 'wrong' && ['checker:' + state.checker, 'lean:' + state.lean].includes(r.old))
+  const sure = () => wrong() ? new Set() : accepted
   let view = null
   const changed = () => { view = null }
 
@@ -59,8 +67,8 @@ export async function open(folder) {
   async function look(name) {
     const known = state.names[name], mine = chosen.has(name)
     if (hidden(name)) throw Error(`${name} is not listed here`)
-    if (!known && !mine && !config.list.includes(name)) {
-      const all = Object.keys(state.names)
+    if (!known && !mine && !config.list.includes(name) && name !== read.HOME && !unnamed(name)) {
+      const all = Object.keys(state.names).filter(n => !unnamed(n))
       if (all.length >= NAMES || all.filter(n => owner(n) === owner(name)).length >= OF_ONE) throw Error('There is no room for another name of this owner')
     }
     let root = read.isCid(name) ? name : await settle(read.rootOf(name))
@@ -69,29 +77,43 @@ export async function open(folder) {
       else if (known) root = known.root   // nobody answered, so the last known root counts
       if (root instanceof Error) throw root
     }
-    const p = await read.publisher(name, root)
-    if (!mine) { p.rules = p.rules.slice(0, RULES); p.proofs = p.proofs.slice(0, EACH) }
+    const most = mine ? undefined : EACH
+    // Something that cannot be read is like no answer, so the last root counts here too
+    const p = await read.publisher(name, root, most).catch(e => { if (known && known.root !== root) return read.publisher(name, known.root, most); throw e })
+    if (!mine) { p.rules = p.rules.slice(0, RULES); p.proofs = p.proofs.slice(0, EACH); p.replaced = p.replaced.slice(0, EACH) }
+    if (unnamed(name)) Object.assign(p, { unnamed: true, rules: [], replaced: [], proofs: p.proofs.filter(x => state.rules[x.rule]).slice(0, OF_SENT) })
     p.indexer = !!p.top.checks
     publishers.set(name, p)
-    state.names[name] = { root, seen: known?.seen || now(), read: now() }
-    if (!p.indexer) for (const r of p.rules) state.rules[r.cid] ??= { by: name, seen: now() }
+    state.names[name] = { root: p.root, seen: known?.seen || now(), read: now() }
+    // The label stays known when the name goes on to a new version of the rule
+    if (!p.indexer) for (const r of p.rules) {
+      const old = state.rules[r.cid]
+      if (!old || old.by === name) state.rules[r.cid] = { by: name, seen: old?.seen || now(), label: r.label, summary: r.summary.slice(0, 240), model: r.model }
+    }
     changed()
     await headlines(name, p)
     return p
   }
 
+  /** Whether this indexer has a proof and what it rests on. */
+  const has = known => [known.rule, known.library].every(cid => !cid || here.has(cid))
   /** The first line of each new proof. It has to say the same as the list that names the proof. */
   async function headlines(name, p) {
-    const fresh = p.proofs.filter(x => !state.proofs[x.cid]?.rule && !waits(x.cid)).slice(0, chosen.has(name) ? undefined : AT_ONCE)
+    const lacks = x => { const known = state.proofs[x.cid]; return known?.library === undefined || !here.has(x.cid) || !has(known) }
+    const fresh = p.proofs.filter(x => lacks(x) && !waits(x.cid)).slice(0, chosen.has(name) ? undefined : AT_ONCE)
     await each(fresh, 6, async x => {
       const proof = await settle(read.proof(x.cid)), old = state.proofs[x.cid]
-      if (proof instanceof Error || proof.rule !== x.rule || proof.contract !== x.contract) { wait(x.cid); return }
-      if (!p.indexer) state.proofs[x.cid] = { rule: proof.rule, contract: proof.contract, claim: proof.claim, size: proof.size, by: old?.by || name, seen: old?.seen || now() }
+      if (proof instanceof Error || !read.agrees(proof, x) || !fits(proof)) { wait(x.cid); return }
+      const { rule, contract, claim, library, size } = proof
+      state.proofs[x.cid] = { rule, contract, claim, library, size, by: old?.by || '', seen: old?.seen || now() }
       changed()
+      for (const cid of [rule, library]) if (cid && await settle(read.block(cid)) instanceof Error) wait(x.cid)
     })
+    // The credit goes to the first name. An indexer or a document without a name is none.
+    if (!p.indexer && !p.unnamed) for (const x of p.proofs) if (state.proofs[x.cid]?.by === '' && honest(x)) { state.proofs[x.cid].by = name; changed() }
   }
   // Somebody else can list a known proof for a contract that it says nothing about. Such a row does not count.
-  const honest = x => { const known = state.proofs[x.cid]; return !known || known.rule === x.rule && known.contract === x.contract }
+  const honest = x => { const known = state.proofs[x.cid]; return !known || read.agrees({ library: x.library, ...known }, x) }
   const honestly = p => ({ ...p, proofs: p.proofs.filter(honest) })
 
   /** Addresses whose code is what a proof is about. Anybody can check this, so anybody can name them. */
@@ -106,26 +128,34 @@ export async function open(folder) {
   }
 
   async function peer(where) {
-    const answer = await fetch(where + '/root', { signal: AbortSignal.timeout(12000) })
-    const root = (await answer.text()).trim().replace('ipfs://', '')
-    if (!answer.ok || !read.isCid(root)) throw Error('has no root')
-    const p = await read.publisher(where, root)
+    const old = others.get(where), ask = (what, headers) => fetch(where + what, { headers, redirect: 'error', signal: AbortSignal.timeout(12000) })
+    const answer = await ask('/document', old?.tag ? { 'if-none-match': `"${old.tag}"` } : {})
+    if (answer.status === 304) return old.names
+    let p
+    if (answer.ok) { const data = await read.body(answer); p = await read.whole(where, write.cid(data, 0x71), data, PER_INDEX * PAGES) }
+    else {
+      // One that is as old as 0.3
+      const before = await ask('/root'), root = Buffer.from(await read.body(before)).toString().trim().replace('ipfs://', '')
+      if (!before.ok || !read.isCid(root)) throw Error('has no document and no root')
+      p = await read.publisher(where, root)
+    }
     const checks = p.top.checks ? JSON.parse(Buffer.from(await read.block(p.top.checks))) : {}
     const list = v => Array.isArray(v) ? v.filter(read.isCid) : []
-    others.set(where, { proofs: p.proofs.slice(0, PER_INDEX * INDEXES), checker: String(checks.checker), accepted: list(checks.accepted), refused: list(checks.refused) })
-    return Object.keys(checks.read || {}).filter(read.isName).slice(0, NAMES)
+    const names = Object.keys(checks.read || {}).filter(read.isName).slice(0, NAMES)
+    others.set(where, { proofs: p.proofs, tag: answer.ok ? p.root : '', names, checker: String(checks.checker), accepted: list(checks.accepted), refused: list(checks.refused) })
+    return names
   }
 
   /** Everything that costs no check. */
   async function round() {
-    const due = new Set(config.check.concat(config.list)), when = [], started = new Map(publishers)
+    const due = new Set(config.check.concat(config.list, read.HOME)), when = [], started = new Map(publishers)
     const log = config.watch === false ? { names: [] } : await settle(discover.changed(state.block, config.services))
     if (log instanceof Error) say(`The log of Ethereum: ${log.message}`)
     else { log.names.forEach(n => due.add(n)); when.push(() => { state.block = log.next }) }
     for (const where of config.peers) {
       const names = await settle(peer(where))
       if (names instanceof Error) say(`${where}: ${names.message}`)
-      else names.filter(n => !state.names[n]).forEach(n => due.add(n))
+      else { names.filter(n => !state.names[n]).forEach(n => due.add(n)); await headlines(where, { ...others.get(where), indexer: true }) }
     }
     for (const [name, n] of Object.entries(state.names)) if (!publishers.has(name) || n.read < now() - HOUR) due.add(name)
     for (const address of config.contracts) {
@@ -161,6 +191,8 @@ export async function open(folder) {
     try {
       // Another version of the checker looks at everything again
       if (state.checker !== lean.version) { state.checker = lean.version; state.failed = {}; accepted.clear() }
+      state.lean = lean.lean
+      if (wrong()) { say(`The checker of ${config.program} is wrong: ${wrong().reason} A newer version is needed`); return }
       const all = new Map([...publishers].filter(([name]) => chosen.has(name)).flatMap(([, p]) => honestly(p).proofs).map(x => [x.cid, x]))
       for (const x of all.values()) {
         if (accepted.has(x.cid) || refused().has(x.cid)) continue
@@ -185,14 +217,28 @@ export async function open(folder) {
 
   // ---- What this indexer publishes ----
 
+  /** What is written, and until when the versions before it stay. */
+  function keepOwn(made) {
+    const day = now() - 24 * HOUR
+    for (const { cid, data } of made) { if (data) keep(cid, data); state.own[cid] = now() }
+    for (const [cid, last] of Object.entries(state.own)) if (last < day) {
+      delete state.own[cid]
+      if (here.delete(cid)) { space -= fs.statSync(place(cid)).size; fs.unlinkSync(place(cid)) }
+    }
+  }
+
   function publish() {
-    const found = new Map(), no = refused()
-    const add = (x, mine) => { const key = x.rule + x.contract; found.has(key) || found.set(key, []); found.get(key).push({ ...x, mine }) }
-    for (const [name, p] of publishers) honestly(p).proofs.forEach(x => add(x, chosen.has(name)))
-    for (const o of others.values()) honestly(o).proofs.forEach(x => add(x, false))
-    // One proof for each rule and contract: an accepted one, then one of a chosen domain, then the first by its ID
-    const rank = x => accepted.has(x.cid) ? 0 : x.mine ? 1 : 2
-    const best = [...found.values()].map(all => all.filter(x => !no.has(x.cid)).sort((a, b) => rank(a) - rank(b) || (a.cid < b.cid ? -1 : 1))[0]).filter(Boolean)
+    const found = new Map(), no = refused(), good = sure()
+    const add = (x, mine, named) => {
+      const key = x.rule + x.contract, all = found.get(key) || found.set(key, new Map()).get(key), old = all.get(x.cid)
+      all.set(x.cid, { ...x, mine: mine || !!old?.mine, named: named || !!old?.named })
+    }
+    for (const [name, p] of publishers) honestly(p).proofs.forEach(x => add(x, chosen.has(name), !p.unnamed))
+    for (const o of others.values()) honestly(o).proofs.forEach(x => add(x, false, false))
+    // For 0.3 one proof for each rule and contract: an accepted one, then one of a chosen domain, then the first by its ID
+    const rank = x => good.has(x.cid) ? 0 : x.mine ? 1 : 2
+    const questions = [...found.values()].map(all => [...all.values()].filter(x => !no.has(x.cid)))
+    const best = questions.map(all => all.toSorted((a, b) => rank(a) - rank(b) || (a.cid < b.cid ? -1 : 1))[0]).filter(Boolean)
       .sort((a, b) => rank(a) - rank(b) || (a.rule + a.contract < b.rule + b.contract ? -1 : 1)).slice(0, PER_INDEX * INDEXES)
     const lists = []
     for (let i = 0; i < best.length; i += PER_INDEX) {
@@ -200,33 +246,83 @@ export async function open(folder) {
       for (const x of best.slice(i, i + PER_INDEX)) (proofs[x.rule] ??= {})[x.contract] = x.cid
       lists.push(write.index(proofs))
     }
-    const listed = new Set(best.map(x => x.cid)), sure = [...accepted].filter(c => listed.has(c)).sort()
-    const notes = write.json({ format: 'pcc-checks-v1', checker: state.checker, accepted: sure, refused: [...no].sort(), read: Object.fromEntries([...publishers].map(([name, p]) => [name, p.root])) })
+    const top = new Set(best.map(x => x.cid))
+    const notes = write.json({ format: 'pcc-checks-v1', checker: state.checker, accepted: [...good].filter(c => top.has(c)).sort(), refused: [...no].sort(), read: Object.fromEntries([...publishers].filter(([, p]) => !p.unnamed).map(([name, p]) => [name, p.root])) })
     const root = write.json({ format: 'pcc-root-v1', checks: notes.cid, ...lists.length ? { proofs: lists.map(l => l.cid) } : {} })
-    for (const { cid, data } of [...lists, notes, root]) keep(cid, data)
-    const file = path.join(out, 'root'), line = 'ipfs://' + root.cid + '\n'
-    if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === line) return
-    save(file, line)
-    say(`${best.length} proofs of ${publishers.size} names listed, ${sure.length} accepted, ${no.size} refused`)
+
+    // The document has up to four for each question, and only what this indexer can hand out. Whoever came first goes first.
+    const worth = x => [good.has(x.cid) ? 0 : x.mine ? 1 : x.named ? 2 : 3, state.proofs[x.cid].seen]
+    const before = (a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1] || (a.cid < b.cid ? -1 : 1)
+    const rows = questions.flatMap(all => all.filter(x => here.has(x.cid) && state.proofs[x.cid]?.library !== undefined && has(state.proofs[x.cid])).map(x => {
+      const { rule, contract, claim, library } = state.proofs[x.cid], code = write.codeCid(contract)
+      return { cid: x.cid, rule, contract, claim, library, code: here.has(code) ? code : '', at: worth(x) }
+    }).sort(before).slice(0, SAME)).sort(before).slice(0, write.PAGE * PAGES)
+    const whole = write.document(rows, { old: pages(), more: { checks: new Link(notes.cid) }, blocks: bring(rows) })
+    unfold(whole.data)   // it reads its own document as strictly as any other
+    keepOwn([...lists, notes, root, whole, ...whole.pages])
+    written = whole.pages.map(({ cid, proofs }) => ({ cid, proofs }))
+
+    const same = (file, data) => fs.existsSync(file) && Buffer.compare(fs.readFileSync(file), Buffer.from(data)) === 0
+    const files = [[path.join(out, 'root'), 'ipfs://' + root.cid + '\n'], [path.join(out, 'document'), whole.data]]
+    if (files.every(([file, data]) => same(file, data))) return
+    for (const [file, data] of files) save(file, data)
+    say(`${rows.length} proofs of ${publishers.size} names listed, ${rows.filter(x => good.has(x.cid)).length} accepted, ${no.size} refused`)
     for (const [where, o] of others) {
       if (!state.checker || o.checker !== state.checker) continue
       const theirs = new Set(o.accepted), against = new Set(o.refused)
-      const wrong = [...o.accepted.filter(c => no.has(c)), ...[...accepted].filter(c => against.has(c))]
-      say(`${where}: the same answer for ${[...accepted].filter(c => theirs.has(c)).length + [...no].filter(c => against.has(c)).length}, another one for ${wrong.length}`)
-      for (const cid of wrong) say(`  ${cid} ${no.has(cid) ? 'is accepted there and refused here' : 'is refused there and accepted here'}`)
+      const differ = [...o.accepted.filter(c => no.has(c)), ...[...accepted].filter(c => against.has(c))]
+      say(`${where}: the same answer for ${[...accepted].filter(c => theirs.has(c)).length + [...no].filter(c => against.has(c)).length}, another one for ${differ.length}`)
+      for (const cid of differ) say(`  ${cid} ${no.has(cid) ? 'is accepted there and refused here' : 'is refused there and accepted here'}`)
     }
-    say(`Root ipfs://${root.cid}`)
+    say(`Document ipfs://${whole.cid}, for 0.3 ipfs://${root.cid}`)
+  }
+  /** The pages of the document that is out now. */
+  let written = null
+  function pages() {
+    try {
+      return written ??= (unfold(fs.readFileSync(path.join(out, 'document'))).older || []).map(({ cid }) => ({ cid, proofs: listed(openPage(fs.readFileSync(place(cid)))) }))
+    } catch { return [] }
+  }
+  /** Proofs and the heads of their libraries, the small ones first. Accepted ones go before all others. */
+  function* bring(rows) {
+    const size = x => fs.statSync(place(x.cid)).size, seen = new Set()
+    const list = rows.slice(0, 2000).map(x => ({ ...x, size: size(x) })).sort((a, b) => a.at[0] - b.at[0] || a.size - b.size || (a.cid < b.cid ? -1 : 1))
+    for (const x of list) for (const cid of [x.cid, x.library]) if (cid && !seen.has(cid)) { seen.add(cid); yield fs.readFileSync(place(cid)) }
   }
 
   async function run() { await round(); publish(); await checks(); publish() }
 
   // ---- The server ----
 
-  const feed = ask => page(view ??= table({ publishers: new Map([...publishers].map(([name, p]) => [name, honestly(p)])), seen: state, accepted, refused: refused() }), state.contracts, ask)
+  const feed = ask => page(view ??= table({ publishers: new Map([...publishers].map(([name, p]) => [name, honestly(p)])), seen: state, accepted: sure(), refused: refused(), home: publishers.get(read.HOME)?.replaced }), state.contracts, ask)
   let adds = []
+  const many = () => { adds = adds.filter(t => t > now() - 60); return adds.length >= ADDS && [429, { error: 'Too many requests. Try again in a minute' }] }
+  /** A document that has no name, from somebody who only wants to hand over proofs. The rules have to be known already. */
+  async function send(data) {
+    if (many()) return many()
+    let doc
+    try { doc = unfold(data) } catch (e) { return [400, { error: e.message }] }
+    if (!doc.proofs) return [400, { error: 'There is no proof in this document' }]
+    if (!doc.proofs.some(x => state.rules[x.rule.cid])) return [400, { error: 'No name that is listed here has published the rule. Add its name first' }]
+    if (space + data.length > config.space * 1e6) return [507, { error: 'There is no room for more' }]
+    adds.push(now())
+    const cid = write.cid(data, 0x71), old = Object.keys(state.names).filter(unnamed)
+    if (!state.names[cid] && old.length >= SENT) {
+      // The oldest one goes, but not one with a proof that Lean has accepted
+      const worth = n => +!!publishers.get(n)?.proofs.some(x => accepted.has(x.cid)), [gone] = old.sort((a, b) => worth(a) - worth(b) || state.names[a].seen - state.names[b].seen)
+      delete state.names[gone]; publishers.delete(gone)
+    }
+    keep(cid, data)
+    const p = await settle(look(cid))
+    if (p instanceof Error) return [400, { error: p.message }]
+    const taken = p.proofs.filter(x => state.proofs[x.cid] && honest(x)).map(x => x.cid)
+    if (!taken.length) { delete state.names[cid]; publishers.delete(cid); changed() } else say(`${cid}: sent, ${taken.length} proofs`)
+    store()
+    publish()
+    return taken.length ? [200, { document: cid, proofs: taken }] : [400, { error: 'The proofs are not in this document and could not be found on IPFS' }]
+  }
   async function add(body) {
-    adds = adds.filter(t => t > now() - 60)
-    if (adds.length >= ADDS) return [429, { error: 'Too many requests. Try again in a minute' }]
+    if (many()) return many()
     let ask
     try { ask = JSON.parse(body) } catch { ask = null }
     const name = String(ask?.name || '').trim().toLowerCase().replace(/\.$/, ''), contracts = [ask?.contracts || []].flat().filter(a => typeof a === 'string' && isAddress(a)).slice(0, 10)
@@ -252,26 +348,33 @@ export async function open(folder) {
   const serve = (port = config.port, host = config.host) => new Promise(done => {
     const server = createServer(async (request, response) => {
       const url = new URL(request.url, 'http://x'), [, kind, cid] = url.pathname.split('/')
-      const send = (status, type, data, age) => {
-        response.writeHead(status, { 'content-type': type, 'content-length': Buffer.byteLength(data), 'cache-control': age, 'access-control-allow-origin': '*', 'x-content-type-options': 'nosniff' })
+      const reply = (status, type, data, age, more) => {
+        response.writeHead(status, { 'content-type': type, 'content-length': Buffer.byteLength(data), 'cache-control': age, 'access-control-allow-origin': '*', 'x-content-type-options': 'nosniff', ...more })
         response.end(request.method === 'HEAD' ? undefined : data)
       }
-      const json = (status, value) => send(status, 'application/json', JSON.stringify(value), 'no-cache')
+      const json = (status, value) => reply(status, 'application/json', JSON.stringify(value), 'no-cache')
       try {
-        if (request.method === 'POST' && kind === 'add') {
-          let body = ''
-          for await (const part of request) { body += part; if (body.length > 4096) return json(413, { error: 'Too long' }) }
-          return json(...await add(body))
+        if (request.method === 'POST' && ['add', 'document'].includes(kind)) {
+          const parts = []
+          let size = 0
+          for await (const part of request) { parts.push(part); size += part.length; if (size > (kind === 'add' ? 4096 : read.LIMIT)) return json(413, { error: 'Too long' }) }
+          return json(...await (kind === 'add' ? add(Buffer.concat(parts).toString()) : send(Buffer.concat(parts))))
         }
-        if (!['GET', 'HEAD'].includes(request.method)) return json(405, { error: 'GET /feed, GET /root, GET /ipfs/CID or POST /add' })
+        if (!['GET', 'HEAD'].includes(request.method)) return json(405, { error: 'GET /feed, GET /document, GET /ipfs/CID, GET /root, POST /add or POST /document' })
         if (kind === 'feed') return json(200, feed(Object.fromEntries(url.searchParams)))
-        const file = kind === 'root' ? path.join(out, 'root') : kind === 'ipfs' && read.isCid(cid || '') ? place(cid) : ''
+        const file = ['root', 'document'].includes(kind) && !cid ? path.join(out, kind) : kind === 'ipfs' && read.isCid(cid || '') ? place(cid) : ''
         if (!file || !fs.existsSync(file)) return json(404, { error: 'Not here' })
-        kind === 'root' ? send(200, 'text/plain', fs.readFileSync(file), 'no-cache') : send(200, 'application/vnd.ipld.raw', fs.readFileSync(file), 'public, max-age=31536000, immutable')
+        const data = fs.readFileSync(file)
+        if (kind === 'root') return reply(200, 'text/plain', data, 'no-cache')
+        if (kind === 'ipfs') return reply(200, 'application/vnd.ipld.raw', data, 'public, max-age=31536000, immutable')
+        const tag = write.cid(data, 0x71), type = 'application/vnd.ipld.dag-cbor'
+        // A 304 has no body and does not give a length
+        if (String(request.headers['if-none-match']).includes(tag)) { response.writeHead(304, { etag: `"${tag}"`, 'cache-control': 'no-cache', 'access-control-allow-origin': '*' }); return response.end() }
+        reply(200, type, data, 'no-cache', { etag: `"${tag}"` })
       } catch (e) { say(e.message); response.headersSent || json(500, { error: 'Something went wrong' }) }
     }).listen(port, host, () => done(server))
   })
-  return { config, run, round, checks, publish, serve, feed, add, look, place }
+  return { config, state, run, round, checks, publish, serve, feed, add, send, look, place }
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === import.meta.filename) {
