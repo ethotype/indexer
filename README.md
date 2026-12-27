@@ -8,7 +8,7 @@ node indexer.js serve
 ```
 
 ```
-winterlock.app: 4 rules, 6 proofs
+wallet.winterlock.app: 4 rules, 6 proofs
 ann.eth: 0 rules, 2 proofs, not checked here
 8 proofs of 2 names listed, 6 accepted, 0 refused
 ```
@@ -41,7 +41,7 @@ curl https://ethoindex.winterlock.app/add -d '{"name": "example.org", "contracts
 
 ```json
 {
-  "check": ["johba37.eth", "winterlock.app"],
+  "check": ["johba37.eth", "wallet.winterlock.app", "lending.winterlock.app", "dex.winterlock.app"],
   "list": ["somebody.org"],
   "peers": ["https://their-indexer.example"],
   "contracts": ["0x6B175474E89094C44Da98b954EedeAC495271d0F"],
