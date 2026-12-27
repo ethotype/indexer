@@ -1,14 +1,39 @@
 # Ethotype indexer
 
-Finds [Ethotype](https://www.npmjs.com/package/ethotype) proofs, checks the ones from names you choose, and compares its answers with other indexers. Anyone can run one.
+Finds [Ethotype](https://www.npmjs.com/package/ethotype) proofs and shows who published them. The [explorer](https://ethotype.eth.limo/#explore) reads from it. Anyone can run one.
 
 ```sh
-npm install -g ethotype
 git clone https://github.com/ethotype/indexer && cd indexer
 node indexer.js serve
 ```
 
-It looks again every hour and serves what it found on port 8080: the current root at `/root`, every block at `/ipfs/CID`. `node indexer.js run` does one round and ends.
+```
+winterlock.app: 4 rules, 6 proofs
+ann.eth: 0 rules, 2 proofs, not checked here
+8 proofs of 2 names listed, 6 accepted, 0 refused
+```
+
+## Get listed
+
+Publish under your ENS name. The indexer sees the change in the log of Ethereum and lists your proofs within 5 minutes.
+
+For a domain, or to name the address of your contract:
+
+```sh
+curl https://ethoindex.winterlock.app/add -d '{"name": "example.org", "contracts": ["0x6B17…"]}'
+```
+
+- Whoever publishes a proof first gets the credit. A copy does not change that.
+- One publisher gets at most three rows on a page. All of them are on their own page.
+
+## Ask it
+
+| | |
+|---|---|
+| `/feed` | New proofs, rules that wait for a proof, and publishers |
+| `/feed?q=transfer` | Search. Also `rule=CID`, `contract=SHA256`, `by=NAME` and `skip=40` |
+| `/ipfs/CID` | Every block it has, also when the publisher is offline |
+| `/root` | Its own root, for other indexers |
 
 ## Choose what to check
 
@@ -17,26 +42,35 @@ It looks again every hour and serves what it found on port 8080: the current roo
 ```json
 {
   "check": ["johba37.eth", "winterlock.app"],
-  "list": ["somebody.eth"],
+  "list": ["somebody.org"],
   "peers": ["https://their-indexer.example"],
-  "contracts": ["0x6B175474E89094C44Da98b954EedeAC495271d0F"]
+  "contracts": ["0x6B175474E89094C44Da98b954EedeAC495271d0F"],
+  "hide": ["spam.eth"]
 }
 ```
 
-- `check`: every proof of these names gets a check with Lean, once.
-- `list`: proofs of these names are listed as claims. So are those from peers. They cost no check, however many there are.
-- `peers`: other indexers, by address or by name. Yours copies the blocks it lacks from them and compares the answers.
-- `contracts`: addresses whose code the indexer reads from Ethereum and shares.
+- `check`: proofs of these names get a check with Lean, once. This needs `npm install -g ethotype`. All others are listed as claims and cost no check, however many there are.
+- `list`: names to read besides those in the log of Ethereum.
+- `peers`: other indexers. Yours takes over the names it does not know, copies blocks that it lacks, and compares the answers.
+- `contracts`: addresses whose code it shares, so that others can check too.
+- `hide`: names that it does not show, with everything below them.
 
-```
-johba37.eth: 3 rules, 5 proofs
-winterlock.app: 4 rules, 6 proofs
-11 proofs listed: 11 accepted, 0 claimed. 0 refused.
-https://their-indexer.example: the same answer for 11, another one for 0
-Root ipfs://bafkreieezwmx7q5avy32f4pwdhvy53uul35eaqhzoy36dwk22k7p3xerom
-```
+`port`, `host`, `every` (minutes) and `space` (megabytes) are optional.
 
-Two indexers that read the same names and check the same proofs publish the same root.
+## Run it on a server
+
+With Node 22 or later, nginx and certbot, as root:
+
+```sh
+git clone https://github.com/ethotype/indexer /opt/ethotype-indexer
+useradd --system --create-home --home-dir /var/lib/ethotype-indexer ethotype
+install -o ethotype /opt/ethotype-indexer/indexer.json /var/lib/ethotype-indexer/
+cp /opt/ethotype-indexer/deploy/ethotype-indexer.service /etc/systemd/system/
+systemctl enable --now ethotype-indexer
+cp /opt/ethotype-indexer/deploy/nginx.conf /etc/nginx/sites-enabled/ethoindex
+nginx -t && systemctl reload nginx
+certbot --nginx -d ethoindex.winterlock.app
+```
 
 ## What it publishes
 
@@ -49,12 +83,8 @@ A root like that of every publisher, `pcc-root-v1`, with a list of proofs, `pcc-
 - `accepted`: Lean accepted these proofs. What each one proves is in its first line.
 - `refused`: the check failed twice.
 - `checker`: the version from `ethotype --version`. Answers are compared only between equal versions.
-- `read`: the names and the roots that were read, so anybody can repeat the round.
+- `read`: the names and the roots that were read, so anybody can repeat it.
 
-`ethotype check` never reads this list. It is for those who cannot run Lean, such as a web page, and they choose which indexers to ask.
-
-```sh
-npm test
-```
+Two indexers that read the same names and check the same proofs publish the same root. `ethotype check` never reads this list.
 
 [MIT](LICENSE)

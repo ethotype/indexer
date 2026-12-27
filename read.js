@@ -91,12 +91,12 @@ const json = async cid => JSON.parse(utf8(await block(cid)))
 
 // Ethereum
 let id = 0
-async function rpc(method, params, urls = RPCS) {
+export async function rpc(method, params, urls = RPCS, fits = v => typeof v === 'string') {
   return first(urls.map(async url => {
     const answer = await fetch(url, { method: 'POST', signal: soon(10000), credentials: 'omit', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) })
     const { result } = await answer.json()
-    if (typeof result !== 'string') throw Error()
+    if (!fits(result)) throw Error()
     return result
   }), 'Ethereum could not be reached')
 }
@@ -177,7 +177,7 @@ async function indexCid(entry) {
     const answer = await fetch(`${g}/ipns/${entry}?format=raw`, { signal: soon(12000), credentials: 'omit' })
     if (!answer.ok) throw Error()
     const data = new Uint8Array(await answer.arrayBuffer()), cid = base32(join([1, 0x71, 0x12, 32], await sha256(data)))
-    kept.set(cid, data)
+    files.put(cid, data) || kept.set(cid, data)
     return cid
   }), 'The list of proofs could not be found')
 }
@@ -187,10 +187,13 @@ export async function publisher(name, root) {
   const top = await json(root)
   if (top.format !== 'pcc-root-v1') throw Error('This block is not the root of a publisher')
   const catalog = top.rules ? await json(top.rules) : { properties: {} }
-  const rules = Object.entries(catalog.properties).map(([label, rule]) => ({ label, ...rule }))
-  const lists = await Promise.allSettled((top.proofs || []).map(async entry => cbor(await block(await indexCid(entry)))))
+  const line = v => typeof v === 'string' ? v.slice(0, 2000) : ''
+  const rules = Object.entries(catalog.properties || {}).filter(([label, rule]) => /^[a-z0-9][a-z0-9-]{0,99}$/.test(label) && isCid(rule?.cid))
+    .map(([label, rule]) => ({ ...rule, label, summary: line(rule.summary), fail: line(rule.fail) }))
+  const lists = await Promise.allSettled((Array.isArray(top.proofs) ? top.proofs : []).slice(0, 4).map(async entry => cbor(await block(await indexCid(entry)))))
   const proofs = lists.flatMap(l => l.status === 'fulfilled' && l.value.format === 'pcc-index-v1' ? Object.entries(l.value.proofs) : [])
     .flatMap(([rule, found]) => Object.entries(found).map(([contract, cid]) => ({ rule, contract, cid })))
+    .filter(x => isCid(x.rule) && isCid(x.cid) && /^[0-9a-f]{64}$/.test(x.contract))
   return { name, root, top, rules, proofs, missing: lists.filter(l => l.status === 'rejected').length }
 }
 

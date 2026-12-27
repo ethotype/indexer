@@ -1,0 +1,19 @@
+[Unit]
+Description=Ethotype indexer
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=ethotype
+WorkingDirectory=/var/lib/ethotype-indexer
+ExecStart=/usr/bin/env node /opt/ethotype-indexer/indexer.js serve /var/lib/ethotype-indexer
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/ethotype-indexer
+
+[Install]
+WantedBy=multi-user.target
