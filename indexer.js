@@ -82,14 +82,17 @@ export async function open(folder) {
 
   /** The first line of each new proof. It has to say the same as the list that names the proof. */
   async function headlines(name, p) {
-    const fresh = p.proofs.filter(x => !state.proofs[x.cid] && !waits(x.cid)).slice(0, chosen.has(name) ? undefined : AT_ONCE)
+    const fresh = p.proofs.filter(x => !state.proofs[x.cid]?.rule && !waits(x.cid)).slice(0, chosen.has(name) ? undefined : AT_ONCE)
     await each(fresh, 6, async x => {
-      const proof = await settle(read.proof(x.cid))
+      const proof = await settle(read.proof(x.cid)), old = state.proofs[x.cid]
       if (proof instanceof Error || proof.rule !== x.rule || proof.contract !== x.contract) { wait(x.cid); return }
-      if (!p.indexer) state.proofs[x.cid] ??= { claim: proof.claim, size: proof.size, by: name, seen: now() }
+      if (!p.indexer) state.proofs[x.cid] = { rule: proof.rule, contract: proof.contract, claim: proof.claim, size: proof.size, by: old?.by || name, seen: old?.seen || now() }
       changed()
     })
   }
+  // Somebody else can list a known proof for a contract that it says nothing about. Such a row does not count.
+  const honest = x => { const known = state.proofs[x.cid]; return !known || known.rule === x.rule && known.contract === x.contract }
+  const honestly = p => ({ ...p, proofs: p.proofs.filter(honest) })
 
   /** Addresses whose code is what a proof is about. Anybody can check this, so anybody can name them. */
   async function contract(address) {
@@ -158,7 +161,7 @@ export async function open(folder) {
     try {
       // Another version of the checker looks at everything again
       if (state.checker !== lean.version) { state.checker = lean.version; state.failed = {}; accepted.clear() }
-      const all = new Map([...publishers].filter(([name]) => chosen.has(name)).flatMap(([, p]) => p.proofs).map(x => [x.cid, x]))
+      const all = new Map([...publishers].filter(([name]) => chosen.has(name)).flatMap(([, p]) => honestly(p).proofs).map(x => [x.cid, x]))
       for (const x of all.values()) {
         if (accepted.has(x.cid) || refused().has(x.cid)) continue
         const answer = await settle((async () => {
@@ -185,8 +188,8 @@ export async function open(folder) {
   function publish() {
     const found = new Map(), no = refused()
     const add = (x, mine) => { const key = x.rule + x.contract; found.has(key) || found.set(key, []); found.get(key).push({ ...x, mine }) }
-    for (const [name, p] of publishers) p.proofs.forEach(x => add(x, chosen.has(name)))
-    for (const o of others.values()) o.proofs.forEach(x => add(x, false))
+    for (const [name, p] of publishers) honestly(p).proofs.forEach(x => add(x, chosen.has(name)))
+    for (const o of others.values()) honestly(o).proofs.forEach(x => add(x, false))
     // One proof for each rule and contract: an accepted one, then one of a chosen domain, then the first by its ID
     const rank = x => accepted.has(x.cid) ? 0 : x.mine ? 1 : 2
     const best = [...found.values()].map(all => all.filter(x => !no.has(x.cid)).sort((a, b) => rank(a) - rank(b) || (a.cid < b.cid ? -1 : 1))[0]).filter(Boolean)
@@ -219,7 +222,7 @@ export async function open(folder) {
 
   // ---- The server ----
 
-  const feed = ask => page(view ??= table({ publishers, seen: state, accepted, refused: refused() }), state.contracts, ask)
+  const feed = ask => page(view ??= table({ publishers: new Map([...publishers].map(([name, p]) => [name, honestly(p)])), seen: state, accepted, refused: refused() }), state.contracts, ask)
   let adds = []
   async function add(body) {
     adds = adds.filter(t => t > now() - 60)

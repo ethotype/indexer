@@ -192,6 +192,21 @@ test('the first one to publish a proof gets the credit, and nobody fills the fro
   // A checked proof goes before one that only came earlier
   assert.equal(page(table({ publishers, seen, accepted: new Set(['p1b']), refused: new Set() }), {}, { contract: 'dai' }).proofs[0].cid, 'p1b')
 })
+test('a proof that somebody lists for another contract shows up only where it belongs', async () => {
+  const at = ports.pop(), back = await serve(host, at), other = sha(Buffer.from('6099', 'hex'))
+  // The same good proof, but the list says that it is about a contract nobody has proven
+  const liar = publisher({}, [{ ...good, contract: other }])
+  const l = indexer('l', { check: [chosen], list: [liar], gateways: [`http://127.0.0.1:${at}`] })
+  await l.run()
+  const port = Number(l.url.split(':')[2]), p = await serve(l.folder, port)
+  const { open } = await import('../indexer.js'), again = await open(l.folder)
+  await again.round(); again.publish()
+  assert.deepEqual(again.feed({ contract: other }).proofs, [])
+  assert.deepEqual(again.feed({ contract: good.contract }).proofs.map(x => [x.cid, x.checked]), [[good.cid, true]])
+  const lists = l.block(l.root()).proofs.map(c => read.cbor(fs.readFileSync(path.join(l.folder, 'public/ipfs', c))).proofs)
+  assert.ok(lists.every(of => !of[size]?.[other]), 'nor in the list that others read')
+  p.kill(); back.kill()
+})
 test('serves nothing but blocks and the root', async () => {
   const at = ports.pop(), p = await serve(a.folder, at), get = where => fetch(`http://127.0.0.1:${at}${where}`)
   const block = await get(`/ipfs/${good.cid}?format=raw`)
