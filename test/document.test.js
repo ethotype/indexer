@@ -28,6 +28,15 @@ const exact = rule('exact'), exact2 = rule('exact 2'), broken = rule('broken'), 
 const dai = proof('PASS', exact, Buffer.from('60aa', 'hex'), 'true'), weth = proof('PASS', exact, Buffer.from('60ab', 'hex'), 'true'), bad = proof('PASS', broken, Buffer.from('60ac', 'hex'), 'true')
 const rules = map => Object.entries(map).sort(([a], [b]) => a < b ? -1 : 1).map(([name, cid]) => ({ name, rule: L(cid), model: L(model), summary: `Is it ${name}?` }))
 
+// The same file tests the reader in the tool. It comes from the description of the format.
+test('gives the answers that every reader has to give', () => {
+  for (const { what, hex, page, ok } of JSON.parse(fs.readFileSync(new URL('vectors.json', import.meta.url)))) {
+    let mine = true
+    try { (page ? openPage : open)(new Uint8Array(Buffer.from(hex, 'hex'))) } catch { mine = false }
+    assert.equal(mine, ok, what)
+  }
+})
+
 test('reads a document like a root of 0.3, with the blocks that it brings along', async () => {
   const inside = [bytes(dai.cid), bytes(exact)], doc = document({ rules: rules({ exact, lonely }), proofs: rowsOf([dai, weth]), blocks: inside })
   const got = []
