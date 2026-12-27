@@ -1,0 +1,4 @@
+public/
+state.json
+*.new
+node_modules/

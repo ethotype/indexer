@@ -1,0 +1,10 @@
+{
+  "name": "ethotype-indexer",
+  "version": "0.1.0",
+  "description": "Finds Ethotype proofs, checks them and compares notes with other indexers",
+  "type": "module",
+  "bin": "indexer.js",
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test test/indexer.test.js" }
+}
