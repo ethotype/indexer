@@ -86,7 +86,7 @@ test('brings blocks along, but never gets too large for them', () => {
 test('publishes a document that has every block it names, and takes in one without a name', async () => {
   chain.records['dao.eth'] = 'ipfs://' + document({ rules: rules({ exact, lonely }), proofs: rowsOf([dai]) })
   const i = await start('sent')
-  assert.equal((await post(i, 'document', row(weth)))[1].error, 'No name that is listed here has published the rule. Add its name first')
+  assert.equal((await post(i, 'document', row(weth)))[1].error, 'Nobody that is listed here has published the rule. Say who has with ?name=example.org')
   assert.deepEqual(await post(i, 'add', JSON.stringify({ name: 'dao.eth' })), [200, { name: 'dao.eth', rules: 2, proofs: 1 }])
   // Somebody without a name hands over the proof itself. Nobody else has it.
   const mine = proof('PASS', exact, Buffer.from('60ad', 'hex'), 'true', false), block = bytes(mine.cid)
@@ -106,6 +106,9 @@ test('publishes a document that has every block it names, and takes in one witho
   let f = await feed(i, 'contract=' + mine.contract)
   assert.deepEqual([f.proofs[0].by, f.proofs[0].checked], [said.document, false])
   assert.deepEqual((await feed(i)).writers.map(w => w.name), ['dao.eth'])
+  // The page of the publisher has every rule, whoever has proved it
+  const by = await feed(i, 'by=dao.eth')
+  assert.deepEqual([Object.keys(by.rules).sort(), by.writers[0].rules], [[exact, lonely].sort(), 2])
   // Whoever puts it under a name gets the credit
   chain.records['ann.eth'] = 'ipfs://' + document({ proofs: rowsOf([mine]) })
   await post(i, 'add', JSON.stringify({ name: 'ann.eth' }))
@@ -114,6 +117,19 @@ test('publishes a document that has every block it names, and takes in one witho
   // What is not in order or has no proof does not get in
   for (const body of [Buffer.from('hello'), encode({ format: 'pcc-root-v2' }), encode({ format: 'pcc-root-v2', proofs: rowsOf([dai, weth]).reverse() })]) assert.equal((await post(i, 'document', body))[0], 400)
   assert.equal((await post(i, 'document', encode({ format: 'pcc-root-v2', proofs: rowsOf([{ ...weth, claim: 'FAIL' }]) })))[0], 400, 'a copy that lies')
+  i.process.kill()
+})
+
+test('reads the name that comes with a proof if it does not know the rule', async () => {
+  chain.records['dao.eth'] = 'ipfs://' + document({ rules: rules({ exact }) })
+  chain.records['eve.eth'] = 'ipfs://' + document({ rules: rules({ lonely }) })
+  const i = await start('named')
+  assert.equal((await post(i, 'document?name=nobody.eth&name=eve.eth&name=<b>', row(dai)))[0], 400, 'none of them has the rule')
+  assert.deepEqual((await post(i, 'document?name=dao.eth', row(dai)))[1].proofs, [dai.cid])
+  // It is not read again once the rule is known
+  chain.records['late.eth'] = 'ipfs://' + document({ rules: rules({ exact2 }) })
+  assert.deepEqual((await post(i, 'document?name=late.eth', row(dai)))[0], 200)
+  assert.deepEqual((await feed(i)).writers.map(w => [w.name, w.rules]).sort(), [['dao.eth', 1], ['eve.eth', 1]])
   i.process.kill()
 })
 
@@ -151,6 +167,7 @@ test('an old rule says what came after it, but only if its author says so', asyn
   assert.deepEqual([f.rules[exact].label, f.rules[exact].by, f.rules[exact].replaced], ['exact', 'dao.eth', { by: exact2, kind: 'outdated', reason: 'Also covers fees.' }])
   assert.deepEqual(f.proofs.map(x => x.cid), [dai.cid], 'a rule that is wrong is no news')
   assert.deepEqual(f.open, [exact2])
+  assert.equal(f.writers.find(w => w.name === 'dao.eth').rules, 1, 'old rules do not count')
   const old = await feed(i, 'rule=' + broken)
   assert.deepEqual([old.proofs.map(x => x.cid), old.rules[broken].replaced], [[bad.cid], { by: '', kind: 'wrong', reason: 'It forgets a case.' }])
   i.process.kill()

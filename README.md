@@ -23,10 +23,16 @@ For a domain, or to name the address of your contract:
 curl https://ethoindex.winterlock.app/add -d '{"name": "example.org", "contracts": ["0x6B17…"]}'
 ```
 
-Without a name, send a document that has the proof inside. Its rule has to be published under a name:
+Without a name, hand over the proofs of your project:
 
 ```sh
-curl https://ethoindex.winterlock.app/document --data-binary @proof.cbor
+ethotype publish --to https://ethoindex.winterlock.app
+```
+
+This sends a document that has the proofs inside. Without the tool, add who has published the rule:
+
+```sh
+curl "https://ethoindex.winterlock.app/document?name=example.org" --data-binary @proof.cbor
 ```
 
 - Whoever publishes a proof first gets the credit. A copy does not change that. A proof without a name waits for one.

@@ -266,7 +266,7 @@ export async function open(folder) {
     const files = [[path.join(out, 'root'), 'ipfs://' + root.cid + '\n'], [path.join(out, 'document'), whole.data]]
     if (files.every(([file, data]) => same(file, data))) return
     for (const [file, data] of files) save(file, data)
-    say(`${rows.length} proofs of ${publishers.size} names listed, ${rows.filter(x => good.has(x.cid)).length} accepted, ${no.size} refused`)
+    say(`${rows.length} proofs of ${[...publishers.values()].filter(p => !p.unnamed).length} names listed, ${rows.filter(x => good.has(x.cid)).length} accepted, ${no.size} refused`)
     for (const [where, o] of others) {
       if (!state.checker || o.checker !== state.checker) continue
       const theirs = new Set(o.accepted), against = new Set(o.refused)
@@ -297,13 +297,15 @@ export async function open(folder) {
   const feed = ask => page(view ??= table({ publishers: new Map([...publishers].map(([name, p]) => [name, honestly(p)])), seen: state, accepted: sure(), refused: refused(), home: publishers.get(read.HOME)?.replaced }), state.contracts, ask)
   let adds = []
   const many = () => { adds = adds.filter(t => t > now() - 60); return adds.length >= ADDS && [429, { error: 'Too many requests. Try again in a minute' }] }
-  /** A document that has no name, from somebody who only wants to hand over proofs. The rules have to be known already. */
-  async function send(data) {
+  /** A document that has no name, from somebody who only wants to hand over proofs. They can say who has published the rules. */
+  async function send(data, names = []) {
     if (many()) return many()
     let doc
     try { doc = unfold(data) } catch (e) { return [400, { error: e.message }] }
     if (!doc.proofs) return [400, { error: 'There is no proof in this document' }]
-    if (!doc.proofs.some(x => state.rules[x.rule.cid])) return [400, { error: 'No name that is listed here has published the rule. Add its name first' }]
+    const unknown = () => doc.proofs.some(x => !state.rules[x.rule.cid])
+    for (const name of names.filter(read.isName).slice(0, 8)) if (unknown() && !many()) { adds.push(now()); await settle(look(name)) }
+    if (doc.proofs.every(x => !state.rules[x.rule.cid])) return [400, { error: 'Nobody that is listed here has published the rule. Say who has with ?name=example.org' }]
     if (space + data.length > config.space * 1e6) return [507, { error: 'There is no room for more' }]
     adds.push(now())
     const cid = write.cid(data, 0x71), old = Object.keys(state.names).filter(unnamed)
@@ -358,7 +360,7 @@ export async function open(folder) {
           const parts = []
           let size = 0
           for await (const part of request) { parts.push(part); size += part.length; if (size > (kind === 'add' ? 4096 : read.LIMIT)) return json(413, { error: 'Too long' }) }
-          return json(...await (kind === 'add' ? add(Buffer.concat(parts).toString()) : send(Buffer.concat(parts))))
+          return json(...await (kind === 'add' ? add(Buffer.concat(parts).toString()) : send(Buffer.concat(parts), url.searchParams.getAll('name'))))
         }
         if (!['GET', 'HEAD'].includes(request.method)) return json(405, { error: 'GET /feed, GET /document, GET /ipfs/CID, GET /root, POST /add or POST /document' })
         if (kind === 'feed') return json(200, feed(Object.fromEntries(url.searchParams)))
