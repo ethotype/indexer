@@ -254,8 +254,8 @@ export async function open(folder) {
     const worth = x => [good.has(x.cid) ? 0 : x.mine ? 1 : x.named ? 2 : 3, state.proofs[x.cid].seen]
     const before = (a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1] || (a.cid < b.cid ? -1 : 1)
     const rows = questions.flatMap(all => all.filter(x => here.has(x.cid) && state.proofs[x.cid]?.library !== undefined && has(state.proofs[x.cid])).map(x => {
-      const { rule, contract, claim, library } = state.proofs[x.cid], code = write.codeCid(contract)
-      return { cid: x.cid, rule, contract, claim, library, code: here.has(code) ? code : '', at: worth(x) }
+      const { rule, contract, library } = state.proofs[x.cid], code = write.codeCid(contract)
+      return { cid: x.cid, rule, contract, library, code: here.has(code) ? code : '', at: worth(x) }
     }).sort(before).slice(0, SAME)).sort(before).slice(0, write.PAGE * PAGES)
     const whole = write.document(rows, { old: pages(), more: { checks: new Link(notes.cid) }, blocks: bring(rows) })
     unfold(whole.data)   // it reads its own document as strictly as any other

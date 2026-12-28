@@ -13,8 +13,8 @@ const L = cid => new Link(cid), services = [`http://127.0.0.1:${ethereumPort}`]
 const hostPort = ports.pop(), gateways = [`http://127.0.0.1:${hostPort}`]
 await serve(host, hostPort)
 const bytes = cid => fs.readFileSync(path.join(host, 'public/ipfs', cid))
-const row = x => write.document([{ library: '', claim: 'PASS', ...x }]).data
-const rowsOf = list => decode(write.document(list.map(x => ({ library: '', claim: 'PASS', ...x }))).data).proofs
+const row = x => write.document([{ library: '', ...x }]).data
+const rowsOf = list => decode(write.document(list.map(x => ({ library: '', ...x }))).data).proofs
 const start = async (name, config = {}) => {
   const i = indexer(name, { services, gateways, titles: services[0], ...config })
   const { open } = await import('../indexer.js?' + name)
@@ -45,7 +45,7 @@ test('reads a document like a root of 0.3, with the blocks that it brings along'
   const p = await read.publisher('dao.eth', doc)
   assert.deepEqual(got.sort(), [dai.cid, exact].sort())
   assert.deepEqual(p.rules.map(r => [r.label, r.cid, r.summary]), [['exact', exact, 'Is it exact?'], ['lonely', lonely, 'Is it lonely?']])
-  assert.deepEqual(p.proofs.map(x => [x.cid, x.rule, x.contract, x.claim]).sort(), [dai, weth].map(x => [x.cid, exact, x.contract, 'PASS']).sort())
+  assert.deepEqual(p.proofs.map(x => [x.cid, x.rule, x.contract]).sort(), [dai, weth].map(x => [x.cid, exact, x.contract]).sort())
   // A false copy of the model ends one row and no other
   const other = put([0xa1, 0x65, ...Buffer.from('parts'), 0x81, 0x01], 0x71)
   read.files.get = cid => bytes(cid)
@@ -54,7 +54,7 @@ test('reads a document like a root of 0.3, with the blocks that it brings along'
 })
 
 test('keeps its pages until a proof in them goes, and puts small ones together', () => {
-  const some = (n, from = 0) => Array.from({ length: n }, (_, i) => ({ cid: write.cid(Buffer.from('p' + (from + i))), rule: exact, contract: sha(Buffer.from('c' + (from + i))), claim: 'PASS', library: '' }))
+  const some = (n, from = 0) => Array.from({ length: n }, (_, i) => ({ cid: write.cid(Buffer.from('p' + (from + i))), rule: exact, contract: sha(Buffer.from('c' + (from + i))), library: '' }))
   const all = some(9000), first = write.document(all.slice(0, 1000))
   assert.deepEqual([first.pages.length, open(first.data).proofs.length], [0, 1000])
   const second = write.document(all.slice(0, 4500), { old: first.pages })
@@ -77,7 +77,7 @@ test('keeps its pages until a proof in them goes, and puts small ones together',
 })
 
 test('brings blocks along, but never gets too large for them', () => {
-  const x = { ...dai, claim: 'PASS', library: '' }, big = Buffer.alloc(200000, 1), small = Buffer.alloc(3000, 2)
+  const x = { ...dai, library: '' }, big = Buffer.alloc(200000, 1), small = Buffer.alloc(3000, 2)
   const d = write.document([x], { blocks: [big, big, small] })
   assert.ok(d.data.length <= write.FULL)
   assert.deepEqual(open(d.data).blocks.map(b => b.length), [200000, 3000])
@@ -116,7 +116,7 @@ test('publishes a document that has every block it names, and takes in one witho
   assert.deepEqual([f.total, f.proofs[0].by], [1, 'ann.eth'])
   // What is not in order or has no proof does not get in
   for (const body of [Buffer.from('hello'), encode({ format: 'pcc-root-v2' }), encode({ format: 'pcc-root-v2', proofs: rowsOf([dai, weth]).reverse() })]) assert.equal((await post(i, 'document', body))[0], 400)
-  assert.equal((await post(i, 'document', encode({ format: 'pcc-root-v2', proofs: rowsOf([{ ...weth, claim: 'FAIL' }]) })))[0], 400, 'a copy that lies')
+  assert.equal((await post(i, 'document', encode({ format: 'pcc-root-v2', proofs: rowsOf([{ ...weth, library: exact }]) })))[0], 400, 'a copy that lies')
   i.process.kill()
 })
 
