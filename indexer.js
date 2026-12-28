@@ -13,7 +13,7 @@ import { checker } from './check.js'
 
 const DEFAULTS = { check: [], list: [], hide: [], peers: [], contracts: [], program: 'ethotype', port: 8080, every: 5, minutes: 10, space: 20000 }
 const EACH = 1000, RULES = 200          // what one name can list
-const AT_ONCE = 100                     // new proofs that are read for a name in one round
+const AT_ONCE = 100, IN_HOUR = 1000     // new proofs that are read for a name in one round, and for one owner in an hour
 const NAMES = 10000, OF_ONE = 20        // names in all, and of one owner such as example.org
 const SENT = 1000, OF_SENT = 100        // documents that came without a name, and proofs of one of them
 const PARTS = 200                       // blocks of a rule or of a library of one proof
@@ -37,6 +37,7 @@ export async function open(folder) {
   const save = (file, data) => { fs.writeFileSync(file + '.new', data); fs.renameSync(file + '.new', file) }
   let space = fs.readdirSync(blocks).reduce((n, f) => n + fs.statSync(place(f)).size, 0)
   const here = new Set(fs.readdirSync(blocks))
+  const drop = cid => { if (here.delete(cid)) { space -= fs.statSync(place(cid)).size; fs.unlinkSync(place(cid)) } }
   const keep = (cid, data) => { if (!fs.existsSync(place(cid))) { save(place(cid), data); space += data.length } here.add(cid) }
   read.files.get = cid => fs.existsSync(place(cid)) ? fs.readFileSync(place(cid)) : null
   read.files.put = (cid, data) => { if (space < config.space * 1e6) keep(cid, data); return true }
@@ -98,10 +99,18 @@ export async function open(folder) {
 
   /** Whether this indexer has a proof and what it rests on. */
   const has = known => [known.rule, known.library].every(cid => !cid || here.has(cid))
+  /** How many new proofs of this owner can be read now. Those without a name are many people. */
+  let reads = { hour: 0, by: {} }
+  function room(who) {
+    const hour = Math.floor(now() / HOUR)
+    if (reads.hour !== hour) reads = { hour, by: {} }
+    return waits('space ' + who) ? 0 : Math.max(0, Math.min(AT_ONCE, (who ? 1 : 10) * IN_HOUR - (reads.by[who] || 0)))
+  }
   /** The first line of each new proof. It has to say the same as the list that names the proof. */
   async function headlines(name, p) {
     const lacks = x => { const known = state.proofs[x.cid]; return !known || !here.has(x.cid) || !has(known) }
-    const fresh = p.proofs.filter(x => lacks(x) && !waits(x.cid)).slice(0, chosen.has(name) ? undefined : AT_ONCE)
+    const fresh = p.proofs.filter(x => lacks(x) && !waits(x.cid)).slice(0, chosen.has(name) ? undefined : room(owner(name)))
+    if (!chosen.has(name)) reads.by[owner(name)] = (reads.by[owner(name)] || 0) + fresh.length
     await each(fresh, 6, async x => {
       const proof = await settle(read.proof(x.cid)), old = state.proofs[x.cid]
       if (proof instanceof Error || !read.agrees(proof, x) || !fits(proof)) { wait(x.cid); return }
@@ -164,7 +173,88 @@ export async function open(folder) {
       else if (started.get(name)?.root !== p.root) say(`${name}: ${p.rules.length} rules, ${p.proofs.length} proofs`)
     })
     when.forEach(f => f())
+    forget()
+    if (space > config.space * 75e4) await tidy()
     store()
+  }
+
+  // ---- Room for everybody ----
+
+  /** The IDs in a value, in their order. */
+  const links = v => typeof v === 'string' ? read.isCid(v) ? [v] : [] : v && typeof v === 'object' ? Object.values(v).flatMap(links) : []
+  /** Adds these blocks and all that they link, as far as they are here. */
+  function collect(cids, into) {
+    const todo = [...cids].reverse()
+    while (todo.length) {
+      const cid = todo.pop()
+      if (!cid || into.has(cid) || !here.has(cid)) continue
+      into.add(cid)
+      if (cid.startsWith('bafy')) try { todo.push(...links(read.cbor(fs.readFileSync(place(cid)))).reverse()) } catch {}
+    }
+    return into
+  }
+  /**
+   * Makes room. The chosen names keep everything. The rest is shared: whoever has the most loses blocks first, so nobody can
+   * push out the others with many large proofs. Each owner keeps documents first, then what Lean has accepted, then what came first.
+   */
+  async function tidy() {
+    const mine = new Set(Object.keys(state.own).filter(cid => here.has(cid))), owners = new Map(), was = space
+    const rows = list => list.flatMap(x => [x.cid, x.library, x.rule, write.codeCid(x.contract)])
+    const of = who => owners.get(who) || owners.set(who, new Set()).get(who)
+    collect(Object.entries(state.contracts).filter(([, c]) => config.contracts.includes(c.address)).map(([hash]) => write.codeCid(hash)), mine)
+    const names = Object.entries(state.names).sort(([, a], [, b]) => a.seen - b.seen)
+    for (const [name, { root }] of names) if (chosen.has(name) || name === read.HOME) collect([root, ...rows(publishers.get(name)?.proofs || [])], mine)
+    const strangers = names.filter(([name]) => !chosen.has(name) && name !== read.HOME)
+    for (const [name, { root }] of strangers) {
+      if (here.has(root)) of(owner(name)).add(root)
+      collect(rows((publishers.get(name)?.proofs || []).filter(x => accepted.has(x.cid) && honest(x))), of(owner(name)))
+      await new Promise(setImmediate)
+    }
+    for (const [name, { root }] of strangers) {
+      const all = of(owner(name))
+      all.delete(root)
+      collect([root, ...rows(publishers.get(name)?.proofs || [])], all)
+      await new Promise(setImmediate)
+    }
+    for (const [where, o] of others) collect(rows(o.proofs), of(owner(where)))
+
+    const size = cid => here.has(cid) ? fs.statSync(place(cid)).size : 0, sum = set => [...set].reduce((n, cid) => n + (mine.has(cid) ? 0 : size(cid)), 0)
+    const stay = new Set(mine), list = [...owners].map(([who, all]) => ({ who, all, sum: sum(all) })).sort((a, b) => a.sum - b.sum)
+    // Whoever needs the least comes first. What they leave over is for those who need more
+    let left = config.space * 6e5 - [...mine].reduce((n, cid) => n + size(cid), 0)
+    list.forEach(({ who, all }, i) => {
+      let share = left / (list.length - i), less = false
+      for (const cid of all) {
+        if (stay.has(cid)) continue
+        const n = size(cid)
+        if (n > share) { less = true; continue }
+        stay.add(cid); share -= n; left -= n
+      }
+      if (less) wait('space ' + who)
+    })
+    // Something that has just come may belong to a proof that is still being read
+    const old = Date.now() - 600000
+    for (const cid of [...here]) if (!stay.has(cid) && fs.statSync(place(cid)).mtimeMs < old) drop(cid)
+    changed()
+    say(`Made room: ${Math.round((was - space) / 1e6)} of ${Math.round(was / 1e6)} MB`)
+  }
+  /** What nobody lists any more is forgotten after a day, so the notes do not grow for ever. */
+  function forget() {
+    const old = now() - 24 * HOUR, proofs = new Set(), rules = new Set(), contracts = new Set()
+    for (const p of [...publishers.values(), ...others.values()]) {
+      for (const x of p.proofs) { proofs.add(x.cid); rules.add(x.rule); contracts.add(x.contract) }
+      for (const r of p.rules || []) rules.add(r.cid)
+      for (const r of p.replaced || []) rules.add(r.old)
+    }
+    // A name that could not be read now may still list it
+    const gone = ({ by, seen }) => !by || seen < old && (publishers.has(by) || !state.names[by])
+    for (const [cid, known] of Object.entries(state.proofs)) if (!proofs.has(cid) && gone(known)) {
+      for (const notes of [state.proofs, state.failed, state.again]) delete notes[cid]
+      accepted.delete(cid)
+    }
+    for (const [cid, known] of Object.entries(state.rules)) if (!rules.has(cid) && gone(known)) delete state.rules[cid]
+    for (const [hash, { address }] of Object.entries(state.contracts)) if (!contracts.has(hash) && !config.contracts.includes(address)) delete state.contracts[hash]
+    for (const [key, { until }] of later) if (until < old) later.delete(key)
   }
 
   // ---- Checks with Lean ----
@@ -176,7 +266,6 @@ export async function open(folder) {
     seen.add(cid)
     const data = await read.block(cid)
     if (!cid.startsWith('bafy')) return
-    const links = v => typeof v === 'string' ? read.isCid(v) ? [v] : [] : v && typeof v === 'object' ? Object.values(v).flatMap(links) : []
     for (const next of links(read.cbor(data))) await gather(next, seen)
   }
 
@@ -264,11 +353,13 @@ export async function open(folder) {
 
   /** What is written, and until when the versions before it stay. */
   function keepOwn(made) {
-    const day = now() - 24 * HOUR
+    const day = now() - 24 * HOUR, present = new Set(made.map(x => x.cid))
     for (const { cid, data } of made) { if (data) keep(cid, data); state.own[cid] = now() }
-    for (const [cid, last] of Object.entries(state.own)) if (last < day) {
-      delete state.own[cid]
-      if (here.delete(cid)) { space -= fs.statSync(place(cid)).size; fs.unlinkSync(place(cid)) }
+    // They stay for a day, and never take more than a tenth of the space
+    let size = 0
+    for (const [cid, last] of Object.entries(state.own).sort(([a, x], [b, y]) => present.has(b) - present.has(a) || y - x)) {
+      size += here.has(cid) ? fs.statSync(place(cid)).size : 0
+      if (!present.has(cid) && (last < day || size > config.space * 1e5)) { delete state.own[cid]; drop(cid) }
     }
   }
 
@@ -327,7 +418,7 @@ export async function open(folder) {
     for (const x of list) for (const cid of [x.cid, x.library]) if (cid && !seen.has(cid)) { seen.add(cid); yield fs.readFileSync(place(cid)) }
   }
 
-  async function run() { await round(); publish(); await checks(); publish() }
+  async function run() { await round(); publish(); await checks(); publish(); store() }
 
   // ---- The server ----
 
@@ -343,6 +434,7 @@ export async function open(folder) {
     const unknown = () => doc.proofs.some(x => !state.rules[x.rule.cid])
     for (const name of names.filter(read.isName).slice(0, 8)) if (unknown() && !many()) { adds.push(now()); await settle(look(name)) }
     if (doc.proofs.every(x => !state.rules[x.rule.cid])) return [400, { error: 'Nobody that is listed here has published the rule. Say who has with ?name=example.org' }]
+    if (waits('space ')) return [507, { error: 'There is no room for more proofs without a name. Publish under a name of your own' }]
     if (space + data.length > config.space * 1e6) return [507, { error: 'There is no room for more' }]
     adds.push(now())
     const cid = write.cid(data, 0x71), old = Object.keys(state.names).filter(unnamed)

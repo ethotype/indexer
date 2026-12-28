@@ -68,8 +68,9 @@ curl "https://ethoindex.winterlock.app/document?name=example.org" --data-binary 
 - `peers`: other indexers. Yours takes over the names it does not know, copies blocks that it lacks, and compares the answers.
 - `contracts`: addresses whose code it shares, so that others can check too.
 - `hide`: names that it does not show, with everything below them.
+- `space`: megabytes for blocks, 20,000 if you do not say it. When three quarters of it are full, whoever has the most loses blocks first. So nobody can push out the others with many large proofs, and the names in `check` keep everything.
 
-`port`, `host`, `every` (minutes) and `space` (megabytes) are optional.
+`port`, `host` and `every` (minutes) are optional.
 
 ## Run it on a server
 
