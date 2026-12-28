@@ -46,7 +46,6 @@ curl "https://ethoindex.winterlock.app/document?name=example.org" --data-binary 
 | `/feed?q=transfer` | Search. Also `rule=CID`, `contract=SHA256`, `by=NAME` and `skip=40` |
 | `/document` | Its own document, with every proof that it lists |
 | `/ipfs/CID` | Every block it has, also when the publisher is offline |
-| `/root` | The same list as a root of Ethotype 0.3 |
 
 ## Choose what to check
 
@@ -87,10 +86,10 @@ certbot --nginx -d ethoindex.winterlock.app
 
 ## What it publishes
 
-A document like that of every publisher, `pcc-root-v2`, with up to four proofs for each rule and contract. Older proofs move into pages, `pcc-page-v1`, which change only when a proof in them goes. One more entry, `checks`, links its notes:
+A [document](https://github.com/ethotype/format) like that of every publisher, with up to four proofs for each rule and contract. Older proofs move into pages, which change only when a proof in them goes. One more entry, `checks`, links its notes:
 
 ```json
-{"accepted":["bafkrei…"],"checker":"3d42af42ff2d","format":"pcc-checks-v1","read":{"johba37.eth":"bafyrei…"},"refused":["bafkrei…"]}
+{"accepted":["bafkrei…"],"checker":"3d42af42ff2d","format":"ethotype-checks-v1","read":{"johba37.eth":"bafyrei…"},"refused":["bafkrei…"]}
 ```
 
 - `accepted`: Lean accepted these proofs. What each one proves is in its first line.

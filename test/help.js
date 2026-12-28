@@ -11,7 +11,7 @@ import * as read from '../read.js'
 import * as write from '../write.js'
 import { createServer } from 'node:http'
 
-import { encode, Link } from '../document.js'
+import { encode, decode, open, listed, rows, Link } from '../document.js'
 
 // What the tests share: blocks on a host, publishers, indexers and a stand-in for Ethereum
 export const here = import.meta.dirname, base = fs.mkdtempSync(path.join(os.tmpdir(), 'indexer-')), program = path.join(here, 'ethotype.mjs')
@@ -29,19 +29,15 @@ fs.writeFileSync(path.join(host, 'indexer.json'), '{}')
 export const put = (data, codec) => { data = Buffer.from(data); const cid = write.cid(data, codec); fs.writeFileSync(path.join(blocks, cid), data); return cid }
 const tag = cid => Buffer.concat([Buffer.from([0xd8, 0x2a, 0x58, 0x25, 0]), read.unbase32(cid.slice(1))])
 export const model = put([0xa1, 0x65, ...Buffer.from('parts'), 0x80], 0x71)
-export const rule = (name, head = 'pcc-rule-v1') => put(Buffer.concat([Buffer.from([0xa2, 0x65]), Buffer.from('model'), tag(model), Buffer.from([0x69]), Buffer.from('predicate'), tag(put(`${head}\nc ${name}`))]), 0x71)
+export const rule = (name, head = 'ethotype-rule-v1') => put(Buffer.concat([Buffer.from([0xa2, 0x65]), Buffer.from('model'), tag(model), Buffer.from([0x69]), Buffer.from('predicate'), tag(put(`${head}\nc ${name}`))]), 0x71)
 export const proof = (claim, of, code, truth, share = true) => {
   if (share) put(code)
-  return { rule: of, contract: sha(code), cid: put(zlib.deflateSync(`pcc-proof-v1 ${claim} ${of} ${code.length} ${sha(code)} - -\n${truth}`)) }
+  return { rule: of, contract: sha(code), cid: put(zlib.deflateSync(`ethotype-proof-v1 ${claim} ${of} ${code.length} ${sha(code)} - -\n${truth}`)) }
 }
-export function publisher(rules, proofs) {
-  const map = {}
-  for (const x of proofs) (map[x.rule] ??= {})[x.contract] = x.cid
-  const list = write.index(map), put2 = ({ cid, data }) => { fs.writeFileSync(path.join(blocks, cid), data); return cid }
-  put2(list)
-  const catalog = put2(write.json({ format: 'pcc-catalog-v1', properties: Object.fromEntries(Object.entries(rules).map(([k, cid]) => [k, { cid }])) }))
-  return put2(write.json({ format: 'pcc-root-v1', rules: catalog, proofs: [list.cid] }))
-}
+export const publisher = (rules, proofs) => document({
+  rules: Object.keys(rules).length ? Object.keys(rules).sort().map(name => ({ name, rule: new Link(rules[name]), model: new Link(model) })) : undefined,
+  proofs: rows(proofs)
+})
 
 export function indexer(name, config) {
   const folder = path.join(base, name)
@@ -52,12 +48,11 @@ export function indexer(name, config) {
   return {
     folder, url: `http://127.0.0.1:${mine.port}`, file,
     run: async () => (await promisify(execFile)('node', [path.join(here, '../indexer.js'), 'run', folder])).stdout,
-    root: () => file('public/root').trim().replace('ipfs://', ''),
     calls: () => fs.existsSync(path.join(folder, 'calls')) ? file('calls').trim().split('\n') : [],
     block: cid => JSON.parse(file('public/ipfs/' + cid)),
     document: () => fs.readFileSync(path.join(folder, 'public/document')),
-    checks() { return this.block(this.block(this.root()).checks) },
-    listed() { return this.block(this.root()).proofs.flatMap(c => Object.values(read.cbor(fs.readFileSync(path.join(folder, 'public/ipfs', c))).proofs).flatMap(Object.values)) }
+    checks() { return this.block(decode(this.document()).checks.cid) },
+    listed() { return listed(open(this.document())).map(x => x.cid) }
   }
 }
 export async function serve(folder, at) {
@@ -69,7 +64,7 @@ export async function serve(folder, at) {
 
 /** A document. Links are written as Link, rows have to be in order already. */
 export { Link }
-export const document = value => put(encode({ format: 'pcc-root-v2', ...value }), 0x71)
+export const document = value => put(encode({ format: 'ethotype-document-v1', ...value }), 0x71)
 
 // A stand-in for Ethereum: names with a record, contracts and the log
 export const chain = { records: {}, codes: {}, logs: [] }, W = n => n.toString(16).padStart(64, '0'), pad = h => h.padEnd(Math.ceil(h.length / 64) * 64, '0')

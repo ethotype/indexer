@@ -7,10 +7,10 @@ import { spawn } from 'node:child_process'
 import * as read from '../read.js'
 import * as write from '../write.js'
 import { table, page } from '../feed.js'
-import { decode, encode, Link } from '../document.js'
+import { decode, encode, open, listed, Link } from '../document.js'
 import { base, here, sha, ports, running, host, rule, proof, publisher, indexer, serve, chain, until, ethereumPort } from './help.js'
 
-const size = rule('size'), owner = rule('owner', 'pcc-rule-v1 storage:0 wallet:signer')
+const size = rule('size'), owner = rule('owner', 'ethotype-rule-v1 storage:0 wallet:signer')
 const good = proof('PASS', size, Buffer.from('6001', 'hex'), 'true'), bad = proof('PASS', size, Buffer.from('6002', 'hex'), 'false')
 const live = proof('IFF', owner, Buffer.from('6003', 'hex'), 'true'), secret = proof('PASS', size, Buffer.from('6004', 'hex'), 'true', false)
 const crash = proof('PASS', size, Buffer.from('6005', 'hex'), 'crash')
@@ -43,10 +43,9 @@ test('a program that accepts nothing refuses nothing', async () => {
   await w.run(); await w.run()
   assert.deepEqual([w.checks().refused, w.listed()], [[], [bad.cid]])
 })
-test('two indexers that chose the same get the same root', async () => {
+test('two indexers that chose the same get the same document', async () => {
   const b = indexer('b', { check: [chosen], list: [stranger], gateways })
   await b.run(); await b.run()
-  assert.equal(b.root(), a.root())
   assert.deepEqual(b.document(), a.document())
 })
 test('copies from another indexer when the publisher is gone, and sees where they differ', async () => {
@@ -57,15 +56,10 @@ test('copies from another indexer when the publisher is gone, and sees where the
   assert.deepEqual(c.checks().accepted, a.checks().accepted)
   assert.match(said, /the same answer for 2, another one for 0/)
   // Now the other one lies about both
-  const root = a.block(a.root()), lie = write.json({ ...a.checks(), accepted: [bad.cid], refused: [good.cid] }), top = write.json({ ...root, checks: lie.cid })
-  for (const x of [lie, top]) fs.writeFileSync(path.join(a.folder, 'public/ipfs', x.cid), x.data)
-  fs.writeFileSync(path.join(a.folder, 'public/root'), 'ipfs://' + top.cid)
+  const lie = write.json({ ...a.checks(), accepted: [bad.cid], refused: [good.cid] })
+  fs.writeFileSync(path.join(a.folder, 'public/ipfs', lie.cid), lie.data)
   const { checks, ...rest } = decode(a.document()), honest = a.document()
   fs.writeFileSync(path.join(a.folder, 'public/document'), encode({ ...rest, checks: new Link(lie.cid) }))
-  said = await c.run()
-  assert.match(said, /another one for 2/)
-  // One of 0.3 has only a root
-  fs.unlinkSync(path.join(a.folder, 'public/document')); fs.unlinkSync(path.join(c.folder, 'public/document'))
   said = await c.run()
   assert.match(said, /another one for 2/)
   assert.match(said, new RegExp(bad.cid + ' is accepted there and refused here'))
@@ -92,6 +86,8 @@ test('finds a new name in the log of Ethereum and lists it without a check', asy
   assert.deepEqual([f.total, f.proofs[0].cid, f.contracts[good.contract]], [1, good.cid, { address: '0x' + 'ab'.repeat(20), name: 'Vault' }])
   assert.equal((await feed('by=late.eth')).total, 30)
   assert.equal((await feed()).proofs.filter(x => x.by === 'late.eth').length, 3)
+  chain.records['old.eth'] = 'ipfs://' + good.cid
+  assert.deepEqual(await add({ name: 'old.eth' }), [404, { error: 'The record of old.eth names no document' }])
   assert.deepEqual(await add({ name: 'nobody.eth' }), [404, { error: 'nobody.eth publishes no rules or proofs yet' }])
   assert.equal((await add({ name: '<b>' }))[0], 400)
   assert.equal((await fetch(e.url + '/add', { method: 'POST', body: 'x'.repeat(9000) }).catch(() => ({ status: 413 }))).status, 413)
@@ -131,20 +127,19 @@ test('a proof that somebody lists for another contract shows up only where it be
   const l = indexer('l', { check: [chosen], list: [liar], gateways: [`http://127.0.0.1:${at}`] })
   await l.run()
   const port = Number(l.url.split(':')[2]), p = await serve(l.folder, port)
-  const { open } = await import('../indexer.js'), again = await open(l.folder)
+  const again = await (await import('../indexer.js')).open(l.folder)
   await again.round(); again.publish()
   assert.deepEqual(again.feed({ contract: other }).proofs, [])
   assert.deepEqual(again.feed({ contract: good.contract }).proofs.map(x => [x.cid, x.checked]), [[good.cid, true]])
-  const lists = l.block(l.root()).proofs.map(c => read.cbor(fs.readFileSync(path.join(l.folder, 'public/ipfs', c))).proofs)
-  assert.ok(lists.every(of => !of[size]?.[other]), 'nor in the list that others read')
+  assert.ok(listed(open(l.document())).every(x => x.contract !== other), 'nor in the list that others read')
   p.kill(); back.kill()
 })
-test('serves nothing but blocks and the root', async () => {
+test('serves nothing but blocks and its document', async () => {
   const at = ports.pop(), p = await serve(a.folder, at), get = where => fetch(`http://127.0.0.1:${at}${where}`)
   const block = await get(`/ipfs/${good.cid}?format=raw`)
   assert.equal(block.headers.get('access-control-allow-origin'), '*')
   assert.equal(write.cid(Buffer.from(await block.arrayBuffer())), good.cid)
-  for (const where of ['/', '/state.json', '/ipfs/', '/ipfs/..%2f..%2fstate.json', '/ipfs/../../state.json', '/indexer.json']) assert.equal((await get(where)).status, 404, where)
+  for (const where of ['/', '/root', '/state.json', '/ipfs/', '/ipfs/..%2f..%2fstate.json', '/ipfs/../../state.json', '/indexer.json']) assert.equal((await get(where)).status, 404, where)
   p.kill()
 })
 test('takes no block that does not fit its ID', async () => {
@@ -152,8 +147,6 @@ test('takes no block that does not fit its ID', async () => {
   read.files.get = () => Buffer.concat([was, Buffer.from([0])])
   await assert.rejects(read.block(good.cid), /Another block came/)
 })
-test('writes the example of the specification', () => {
-  const raw = zlib.deflateSync('x'), one = write.index({ [size]: { [sha(raw)]: write.cid(raw) } })
-  assert.deepEqual(read.cbor(one.data).proofs, { [size]: { [sha(raw)]: write.cid(raw) } })
+test('writes its notes in one form only', () => {
   assert.equal(write.canonical({ b: 1, a: ['ü"\n'] }), '{"a":["\\u00fc\\"\\n"],"b":1}')
 })

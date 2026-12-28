@@ -7,7 +7,7 @@ import * as read from '../read.js'
 import * as write from '../write.js'
 import { open, openPage, listed, encode, decode, PAGES } from '../document.js'
 import { table, page } from '../feed.js'
-import { Link, base, sha, ports, host, model, put, rule, proof, document, indexer, serve, chain, until, ethereumPort } from './help.js'
+import { Link, sha, ports, host, model, put, rule, proof, document, indexer, serve, chain, until, ethereumPort } from './help.js'
 
 const L = cid => new Link(cid), services = [`http://127.0.0.1:${ethereumPort}`]
 const hostPort = ports.pop(), gateways = [`http://127.0.0.1:${hostPort}`]
@@ -28,16 +28,16 @@ const exact = rule('exact'), exact2 = rule('exact 2'), broken = rule('broken'), 
 const dai = proof('PASS', exact, Buffer.from('60aa', 'hex'), 'true'), weth = proof('PASS', exact, Buffer.from('60ab', 'hex'), 'true'), bad = proof('PASS', broken, Buffer.from('60ac', 'hex'), 'true')
 const rules = map => Object.entries(map).sort(([a], [b]) => a < b ? -1 : 1).map(([name, cid]) => ({ name, rule: L(cid), model: L(model), summary: `Is it ${name}?` }))
 
-// The same file tests the reader in the tool. It comes from the description of the format.
+// The file is tests/documents.json from github.com/ethotype/format. Every reader gives these answers.
 test('gives the answers that every reader has to give', () => {
-  for (const { what, hex, page, ok } of JSON.parse(fs.readFileSync(new URL('vectors.json', import.meta.url)))) {
+  for (const { what, hex, page, ok } of JSON.parse(fs.readFileSync(new URL('documents.json', import.meta.url)))) {
     let mine = true
     try { (page ? openPage : open)(new Uint8Array(Buffer.from(hex, 'hex'))) } catch { mine = false }
     assert.equal(mine, ok, what)
   }
 })
 
-test('reads a document like a root of 0.3, with the blocks that it brings along', async () => {
+test('reads a document, with the blocks that it brings along', async () => {
   const inside = [bytes(dai.cid), bytes(exact)], doc = document({ rules: rules({ exact, lonely }), proofs: rowsOf([dai, weth]), blocks: inside })
   const got = []
   read.files.get = cid => cid === doc || cid === lonely || cid === weth.cid ? bytes(cid) : null
@@ -91,7 +91,7 @@ test('publishes a document that has every block it names, and takes in one witho
   // Somebody without a name hands over the proof itself. Nobody else has it.
   const mine = proof('PASS', exact, Buffer.from('60ad', 'hex'), 'true', false), block = bytes(mine.cid)
   fs.unlinkSync(path.join(host, 'public/ipfs', mine.cid))
-  const [status, said] = await post(i, 'document', encode({ format: 'pcc-root-v2', proofs: rowsOf([mine]), blocks: [block] }))
+  const [status, said] = await post(i, 'document', encode({ format: 'ethotype-document-v1', proofs: rowsOf([mine]), blocks: [block] }))
   assert.deepEqual([status, said.proofs], [200, [mine.cid]])
   const answer = await fetch(i.url + '/document'), data = new Uint8Array(await answer.arrayBuffer()), doc = open(data)
   assert.equal(answer.headers.get('content-type'), 'application/vnd.ipld.dag-cbor')
@@ -115,8 +115,8 @@ test('publishes a document that has every block it names, and takes in one witho
   f = await feed(i, 'contract=' + mine.contract)
   assert.deepEqual([f.total, f.proofs[0].by], [1, 'ann.eth'])
   // What is not in order or has no proof does not get in
-  for (const body of [Buffer.from('hello'), encode({ format: 'pcc-root-v2' }), encode({ format: 'pcc-root-v2', proofs: rowsOf([dai, weth]).reverse() })]) assert.equal((await post(i, 'document', body))[0], 400)
-  assert.equal((await post(i, 'document', encode({ format: 'pcc-root-v2', proofs: rowsOf([{ ...weth, library: exact }]) })))[0], 400, 'a copy that lies')
+  for (const body of [Buffer.from('hello'), encode({ format: 'ethotype-document-v1' }), encode({ format: 'ethotype-document-v1', proofs: rowsOf([dai, weth]).reverse() })]) assert.equal((await post(i, 'document', body))[0], 400)
+  assert.equal((await post(i, 'document', encode({ format: 'ethotype-document-v1', proofs: rowsOf([{ ...weth, library: exact }]) })))[0], 400, 'a copy that lies')
   i.process.kill()
 })
 
@@ -137,7 +137,7 @@ test('a document without a name brings no rules and replaces none', async () => 
   chain.records['dao.eth'] = 'ipfs://' + document({ rules: rules({ exact }), proofs: rowsOf([dai]) })
   const i = await start('silent')
   await post(i, 'add', JSON.stringify({ name: 'dao.eth' }))
-  await post(i, 'document', encode({ format: 'pcc-root-v2', rules: rules({ mine: lonely }), replaced: [{ old: exact, kind: 'wrong', reason: 'No.' }], proofs: rowsOf([weth]) }))
+  await post(i, 'document', encode({ format: 'ethotype-document-v1', rules: rules({ mine: lonely }), replaced: [{ old: exact, kind: 'wrong', reason: 'No.' }], proofs: rowsOf([weth]) }))
   const f = await feed(i)
   assert.deepEqual([f.total, Object.keys(f.rules), f.rules[exact].replaced], [2, [exact], undefined])
   i.process.kill()
