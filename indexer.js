@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Finds publishers, lists what they have at once, checks the proofs of the domains that its operator chose, and
-// compares notes with other indexers.
+// Finds publishers, lists what they have at once, checks proofs of the domains that its operator chose and proofs of others
+// for the rules of these domains, and compares notes with other indexers.
 import fs from 'node:fs'
 import path from 'node:path'
 import { createServer } from 'node:http'
@@ -11,11 +11,13 @@ import { Link, SAME, PAGES, open as unfold, openPage, listed, fits } from './doc
 import { table, page, owner } from './feed.js'
 import { checker } from './check.js'
 
-const DEFAULTS = { check: [], list: [], hide: [], peers: [], contracts: [], program: 'ethotype', port: 8080, every: 5, space: 20000 }
+const DEFAULTS = { check: [], list: [], hide: [], peers: [], contracts: [], program: 'ethotype', port: 8080, every: 5, minutes: 10, space: 20000 }
 const EACH = 1000, RULES = 200          // what one name can list
 const AT_ONCE = 100                     // new proofs that are read for a name in one round
 const NAMES = 10000, OF_ONE = 20        // names in all, and of one owner such as example.org
 const SENT = 1000, OF_SENT = 100        // documents that came without a name, and proofs of one of them
+const PARTS = 200                       // blocks of a rule or of a library of one proof
+const REFUSED = 5000                    // refused proofs that the notes name
 const HOUR = 3600, ADDS = 30            // requests to look at a name, in a minute
 
 const say = (...words) => console.log(...words)
@@ -42,7 +44,7 @@ export async function open(folder) {
   if (config.gateways) read.GATEWAYS.splice(0, 9, ...config.gateways)
   read.GATEWAYS.push(...config.peers)
 
-  const state = { checker: '', lean: '', accepted: [], failed: {}, names: {}, proofs: {}, rules: {}, contracts: {}, own: {}, ...fs.existsSync(at) ? JSON.parse(fs.readFileSync(at)) : {} }
+  const state = { checker: '', lean: '', accepted: [], failed: {}, names: {}, proofs: {}, rules: {}, contracts: {}, own: {}, again: {}, spent: null, ...fs.existsSync(at) ? JSON.parse(fs.readFileSync(at)) : {} }
   const accepted = new Set(state.accepted), later = new Map(), publishers = new Map(), others = new Map()
   const chosen = new Set(config.check), hidden = name => config.hide.some(h => name === h || name.endsWith('.' + h))
   // A program that accepts nothing at all is the wrong one, so its refusals do not count
@@ -159,7 +161,7 @@ export async function open(folder) {
     await each([...due].filter(n => (read.isName(n) || read.isCid(n)) && !hidden(n) && !waits(n)), 8, async name => {
       const p = await settle(Promise.race([look(name), new Promise((_, no) => setTimeout(no, 120000, Error('took too long')).unref())]))
       if (p instanceof Error) { if (!chosen.has(name)) wait(name); if (chosen.has(name) || state.names[name]) say(`${name}: ${p.message}`) }
-      else if (started.get(name)?.root !== p.root) say(`${name}: ${p.rules.length} rules, ${p.proofs.length} proofs${chosen.has(name) ? '' : ', not checked here'}`)
+      else if (started.get(name)?.root !== p.root) say(`${name}: ${p.rules.length} rules, ${p.proofs.length} proofs`)
     })
     when.forEach(f => f())
     store()
@@ -170,11 +172,48 @@ export async function open(folder) {
   /** A block and everything that it links. */
   async function gather(cid, seen = new Set()) {
     if (seen.has(cid)) return
+    if (seen.size >= PARTS) throw Error('has too many parts')
     seen.add(cid)
     const data = await read.block(cid)
     if (!cid.startsWith('bafy')) return
     const links = v => typeof v === 'string' ? read.isCid(v) ? [v] : [] : v && typeof v === 'object' ? Object.values(v).flatMap(links) : []
     for (const next of links(read.cbor(data))) await gather(next, seen)
+  }
+
+  /** The rules that the chosen names publish. A proof for one of them gets a check, whoever has it. */
+  const asked = () => new Set(config.minutes ? [...chosen].flatMap(name => publishers.get(name)?.rules.map(r => r.cid) || []) : [])
+  /** Seconds that went into proofs of others in this hour, in all and for each owner. */
+  function spent() {
+    const hour = Math.floor(now() / HOUR)
+    if (state.spent?.hour !== hour) {
+      state.spent = { hour, all: 0, by: {} }
+      for (const [cid, { at }] of Object.entries(state.again)) if (at < now() - 24 * HOUR) delete state.again[cid]
+    }
+    return state.spent
+  }
+  /**
+   * The next proof to check. All of the chosen names come first. Then the others take turns: next is whoever has used the least
+   * time in this hour, so nobody can keep the rest waiting with many proofs. Those without a name are one owner.
+   */
+  function next(tried) {
+    const no = refused(), open = x => !tried.has(x.cid) && !accepted.has(x.cid) && !no.has(x.cid) && honest(x)
+    for (const name of chosen) {
+      const x = publishers.get(name)?.proofs.find(open)
+      if (x) return { x }
+    }
+    const { all, by } = spent(), rules = asked()
+    // The last quarter of the space is for the chosen names
+    if (all >= config.minutes * 60 || space > config.space * 75e4) return
+    let best
+    for (const [name, p] of publishers) {
+      const who = owner(name), used = by[who] || 0
+      for (const x of p.proofs) {
+        const seen = state.proofs[x.cid]?.seen
+        if (!seen || !rules.has(x.rule) || !open(x) || state.again[x.cid]?.at > now()) continue
+        if (!best || (used - best.used || seen - best.seen || (x.cid < best.x.cid ? -1 : 1)) < 0) best = { x, who, used, seen }
+      }
+    }
+    return best
   }
 
   async function checks() {
@@ -186,9 +225,16 @@ export async function open(folder) {
       if (state.checker !== lean.version) { state.checker = lean.version; state.failed = {}; accepted.clear() }
       state.lean = lean.lean
       if (wrong()) { say(`The checker of ${config.program} is wrong: ${wrong().reason} A newer version is needed`); return }
-      const all = new Map([...publishers].filter(([name]) => chosen.has(name)).flatMap(([, p]) => honestly(p).proofs).map(x => [x.cid, x]))
-      for (const x of all.values()) {
-        if (accepted.has(x.cid) || refused().has(x.cid)) continue
+      const tried = new Set()
+      for (let turn; turn = next(tried);) {
+        const { x, who } = turn, start = Date.now(), other = who !== undefined
+        tried.add(x.cid)
+        if (other) {
+          // This is written before the check. So a proof that takes the whole program down does not come back at once
+          const pause = Math.min((state.again[x.cid]?.pause || 150) * 2, 24 * HOUR)
+          state.again[x.cid] = { pause, at: now() + pause }
+          store()
+        }
         const answer = await settle((async () => {
           const proof = await read.proof(x.cid)
           if (proof.rule !== x.rule || proof.contract !== x.contract) throw Error('is about something else than the list says')
@@ -198,6 +244,12 @@ export async function open(folder) {
           if (code instanceof Error) throw Error('needs the code of the contract, which is not published')
           return lean.accepts(proof, code, await read.inputs(x.rule))
         })())
+        if (other) {
+          const all = spent(), used = (Date.now() - start) / 1000
+          all.all += used
+          all.by[who] = (all.by[who] || 0) + used
+          if (typeof answer === 'boolean') delete state.again[x.cid]
+        }
         if (answer === true) { accepted.add(x.cid); delete state.failed[x.cid]; changed() }
         else {
           if (answer === false) { state.failed[x.cid] = (state.failed[x.cid] || 0) + 1; changed() }
@@ -220,6 +272,7 @@ export async function open(folder) {
     }
   }
 
+  let shown = new Set()
   function publish() {
     const found = new Map(), no = refused(), good = sure()
     const add = (x, mine, named) => {
@@ -229,15 +282,19 @@ export async function open(folder) {
     for (const [name, p] of publishers) honestly(p).proofs.forEach(x => add(x, chosen.has(name), !p.unnamed))
     for (const o of others.values()) honestly(o).proofs.forEach(x => add(x, false, false))
     const questions = [...found.values()].map(all => [...all.values()].filter(x => !no.has(x.cid)))
-    // Up to four proofs for each question, and only what this indexer can hand out. Whoever came first goes first.
-    const worth = x => [good.has(x.cid) ? 0 : x.mine ? 1 : x.named ? 2 : 3, state.proofs[x.cid].seen]
+    // Up to four proofs for each question, and only what this indexer can hand out. A proof that decides the question goes before
+    // one that is good for some values only, because Lean also accepts one that is good for none. Whoever came first goes first.
+    const worth = x => {
+      const some = state.proofs[x.cid].claim === 'IF', sound = good.has(x.cid)
+      return [sound && !some ? 0 : sound && x.mine ? 1 : x.mine ? 2 : sound ? 3 : x.named ? 4 : 5, state.proofs[x.cid].seen]
+    }
     const before = (a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1] || (a.cid < b.cid ? -1 : 1)
     const rows = questions.flatMap(all => all.filter(x => here.has(x.cid) && state.proofs[x.cid] && has(state.proofs[x.cid])).map(x => {
       const { rule, contract, library } = state.proofs[x.cid], code = write.codeCid(contract)
       return { cid: x.cid, rule, contract, library, code: here.has(code) ? code : '', at: worth(x) }
     }).sort(before).slice(0, SAME)).sort(before).slice(0, write.PAGE * PAGES)
-    const top = new Set(rows.map(x => x.cid))
-    const notes = write.json({ format: 'ethotype-checks-v1', checker: state.checker, accepted: [...good].filter(c => top.has(c)).sort(), refused: [...no].sort(), read: Object.fromEntries([...publishers].filter(([, p]) => !p.unnamed).map(([name, p]) => [name, p.root])) })
+    const top = shown = new Set(rows.map(x => x.cid)), still = new Set([...found.values()].flatMap(all => [...all.keys()]))
+    const notes = write.json({ format: 'ethotype-checks-v1', checker: state.checker, accepted: [...good].filter(c => top.has(c)).sort(), refused: [...no].filter(c => still.has(c)).sort().slice(0, REFUSED), read: Object.fromEntries([...publishers].filter(([, p]) => !p.unnamed).map(([name, p]) => [name, p.root])) })
     const whole = write.document(rows, { old: pages(), more: { checks: new Link(notes.cid) }, blocks: bring(rows) })
     unfold(whole.data)   // it reads its own document as strictly as any other
     keepOwn([notes, whole, ...whole.pages])
@@ -290,18 +347,23 @@ export async function open(folder) {
     adds.push(now())
     const cid = write.cid(data, 0x71), old = Object.keys(state.names).filter(unnamed)
     if (!state.names[cid] && old.length >= SENT) {
-      // The oldest one goes, but not one with a proof that Lean has accepted
-      const worth = n => +!!publishers.get(n)?.proofs.some(x => accepted.has(x.cid)), [gone] = old.sort((a, b) => worth(a) - worth(b) || state.names[a].seen - state.names[b].seen)
+      // The oldest one goes, first one that Lean has refused, and last one with a proof that Lean has accepted
+      const no = refused(), worth = n => { const all = publishers.get(n)?.proofs || []; return all.some(x => accepted.has(x.cid)) ? 2 : +!all.every(x => no.has(x.cid)) }, [gone] = old.sort((a, b) => worth(a) - worth(b) || state.names[a].seen - state.names[b].seen)
       delete state.names[gone]; publishers.delete(gone)
     }
     keep(cid, data)
     const p = await settle(look(cid))
     if (p instanceof Error) return [400, { error: p.message }]
-    const taken = p.proofs.filter(x => state.proofs[x.cid] && honest(x)).map(x => x.cid)
-    if (!taken.length) { delete state.names[cid]; publishers.delete(cid); changed() } else say(`${cid}: sent, ${taken.length} proofs`)
-    store()
     publish()
-    return taken.length ? [200, { document: cid, proofs: taken }] : [400, { error: 'The proofs are not in this document and could not be found on IPFS' }]
+    const got = p.proofs.filter(x => state.proofs[x.cid] && honest(x)), no = refused(), rules = asked()
+    const taken = got.filter(x => shown.has(x.cid)).map(x => x.cid), wait = got.some(x => rules.has(x.rule) && !no.has(x.cid))
+    if (taken.length || wait) say(`${cid}: sent, ${got.length} proofs, ${taken.length} listed`)
+    else { delete state.names[cid]; publishers.delete(cid); changed() }
+    store()
+    if (taken.length) return [200, { document: cid, proofs: taken }]
+    if (got.some(x => !has(state.proofs[x.cid]))) return [wait ? 200 : 400, { document: cid, proofs: [], error: 'The library of this proof could not be found on IPFS' }]
+    if (wait) return [200, { document: cid, proofs: [], error: 'Others are listed for the same question already. This proof waits for its check with Lean and is listed when it is accepted' }]
+    return [400, { error: !got.length ? 'The proofs are not in this document and could not be found on IPFS' : got.every(x => no.has(x.cid)) ? 'Lean has refused these proofs' : 'Others are listed for the same question already' }]
   }
   async function add(body) {
     if (many()) return many()

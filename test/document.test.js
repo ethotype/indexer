@@ -28,7 +28,7 @@ const exact = rule('exact'), exact2 = rule('exact 2'), broken = rule('broken'), 
 const dai = proof('PASS', exact, Buffer.from('60aa', 'hex'), 'true'), weth = proof('PASS', exact, Buffer.from('60ab', 'hex'), 'true'), bad = proof('PASS', broken, Buffer.from('60ac', 'hex'), 'true')
 const rules = map => Object.entries(map).sort(([a], [b]) => a < b ? -1 : 1).map(([name, cid]) => ({ name, rule: L(cid), model: L(model), summary: `Is it ${name}?` }))
 
-// The file is tests/documents.json from github.com/ethotype/format. Every reader gives these answers.
+// The file is tests/documents.json from github.com/ethotype/protocol. Every reader gives these answers.
 test('gives the answers that every reader has to give', () => {
   for (const { what, hex, page, ok } of JSON.parse(fs.readFileSync(new URL('documents.json', import.meta.url)))) {
     let mine = true

@@ -13,6 +13,7 @@ const [head, truth] = zlib.inflateSync(fs.readFileSync(path.join(process.env.ETH
 fs.appendFileSync(path.join(process.env.ETHOTYPE_BLOCKS, '../../calls'), cid + '\n')
 const said = { runtime_sha256: createHash('sha256').update(code).digest('hex') }
 if (truth === 'crash') process.exit(1)
+if (truth === 'hang') await new Promise(done => setTimeout(done, 60000))
 if (truth === 'true') Object.assign(said, { proof: cid, verdict: head.split(' ')[1].replace('IFF', 'FAIL') })
 else Object.assign(said, { verdict: 'UNKNOWN', reason: 'The supplied proof is not valid for this contract and rule.' })
 console.log(JSON.stringify(said))

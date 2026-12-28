@@ -47,6 +47,7 @@ export function indexer(name, config) {
   const file = p => fs.readFileSync(path.join(folder, p), 'utf8')
   return {
     folder, url: `http://127.0.0.1:${mine.port}`, file,
+    set: more => fs.writeFileSync(path.join(folder, 'indexer.json'), JSON.stringify({ ...JSON.parse(file('indexer.json')), ...more })),
     run: async () => (await promisify(execFile)('node', [path.join(here, '../indexer.js'), 'run', folder])).stdout,
     calls: () => fs.existsSync(path.join(folder, 'calls')) ? file('calls').trim().split('\n') : [],
     block: cid => JSON.parse(file('public/ipfs/' + cid)),

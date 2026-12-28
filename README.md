@@ -9,7 +9,7 @@ node indexer.js serve
 
 ```
 wallet.winterlock.app: 4 rules, 6 proofs
-ann.eth: 0 rules, 2 proofs, not checked here
+ann.eth: 0 rules, 2 proofs
 8 proofs of 2 names listed, 6 accepted, 0 refused
 ```
 
@@ -35,6 +35,7 @@ This sends a document that has the proofs inside. Without the tool, add who has 
 curl "https://ethoindex.winterlock.app/document?name=example.org" --data-binary @proof.cbor
 ```
 
+- If your proof is for a rule of a name that this indexer has [chosen](#choose-what-to-check), it gets a check with Lean, whoever you are. A proof that Lean accepts goes before all that nobody has checked.
 - Whoever publishes a proof first gets the credit. A copy does not change that. A proof without a name waits for one.
 - One publisher gets at most three rows on a page. All of them are on their own page.
 
@@ -61,7 +62,8 @@ curl "https://ethoindex.winterlock.app/document?name=example.org" --data-binary 
 }
 ```
 
-- `check`: proofs of these names get a check with Lean, once. This needs `npm install -g ethotype`. All others are listed as claims and cost no check, however many there are.
+- `check`: Lean checks the proofs of these names, and the proofs that anybody else has for their rules. This needs `npm install -g ethotype`. All others are listed as claims and cost no check, however many there are.
+- `minutes`: how much time in each hour goes into the proofs of others, 10 if you do not say it. Whoever has used the least of it is next, so nobody can keep the rest waiting. With 0 they are only listed.
 - `list`: names to read besides those in the log of Ethereum.
 - `peers`: other indexers. Yours takes over the names it does not know, copies blocks that it lacks, and compares the answers.
 - `contracts`: addresses whose code it shares, so that others can check too.
@@ -86,14 +88,14 @@ certbot --nginx -d ethoindex.winterlock.app
 
 ## What it publishes
 
-A [document](https://github.com/ethotype/format) like that of every publisher, with up to four proofs for each rule and contract. Older proofs move into pages, which change only when a proof in them goes. One more entry, `checks`, links its notes:
+A [document](https://github.com/ethotype/protocol) like that of every publisher, with up to four proofs for each rule and contract. A proof that Lean has refused is not among them, and one that decides the question goes before one that is good for some values only. Older proofs move into pages, which change only when a proof in them goes. One more entry, `checks`, links its notes:
 
 ```json
 {"accepted":["bafkrei…"],"checker":"3d42af42ff2d","format":"ethotype-checks-v1","read":{"johba37.eth":"bafyrei…"},"refused":["bafkrei…"]}
 ```
 
 - `accepted`: Lean accepted these proofs. What each one proves is in its first line.
-- `refused`: the check failed twice.
+- `refused`: the check failed twice. Up to 5,000 that somebody still lists.
 - `checker`: the version from `ethotype --version`. Answers are compared only between equal versions. If `ethotype.eth` calls this version wrong, nothing counts as accepted until there is a newer one.
 - `read`: the names and what they led to, so anybody can repeat it.
 

@@ -19,8 +19,8 @@ const chosen = publisher({ size, owner }, [good, bad, live, secret, crash]), str
 const hostPort = ports.pop(), gateways = [`http://127.0.0.1:${hostPort}`]
 const server = await serve(host, hostPort)
 
-const a = indexer('a', { check: [chosen], list: [stranger], gateways })
-test('checks only the proofs of the chosen names', async () => {
+const a = indexer('a', { check: [chosen], list: [stranger], gateways, minutes: 0 })
+test('checks only the proofs of the chosen names if others get no time', async () => {
   const said = await a.run()
   assert.deepEqual(a.calls().sort(), [good, bad, live, crash].map(x => x.cid).sort())
   assert.deepEqual(a.checks().accepted, [good, live].map(x => x.cid).sort())
@@ -44,7 +44,7 @@ test('a program that accepts nothing refuses nothing', async () => {
   assert.deepEqual([w.checks().refused, w.listed()], [[], [bad.cid]])
 })
 test('two indexers that chose the same get the same document', async () => {
-  const b = indexer('b', { check: [chosen], list: [stranger], gateways })
+  const b = indexer('b', { check: [chosen], list: [stranger], gateways, minutes: 0 })
   await b.run(); await b.run()
   assert.deepEqual(b.document(), a.document())
 })
