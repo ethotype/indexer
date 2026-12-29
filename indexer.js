@@ -10,8 +10,9 @@ import * as discover from './discover.js'
 import { Link, SAME, PAGES, open as unfold, openPage, listed, fits } from './document.js'
 import { table, page, owner } from './feed.js'
 import { checker } from './check.js'
+import { isLink, about, preview } from './link.js'
 
-const DEFAULTS = { check: [], list: [], hide: [], peers: [], contracts: [], program: 'ethotype', port: 8080, every: 5, minutes: 10, space: 20000 }
+const DEFAULTS = { check: [], list: [], hide: [], peers: [], contracts: [], program: 'ethotype', port: 8080, every: 5, minutes: 10, space: 20000, explorer: 'https://ethotype.eth.limo', address: '' }
 const EACH = 1000, RULES = 200          // what one name can list
 const AT_ONCE = 100, IN_HOUR = 1000     // new proofs that are read for a name in one round, and for one owner in an hour
 const NAMES = 10000, OF_ONE = 20        // names in all, and of one owner such as example.org
@@ -422,7 +423,8 @@ export async function open(folder) {
 
   // ---- The server ----
 
-  const feed = ask => page(view ??= table({ publishers: new Map([...publishers].map(([name, p]) => [name, honestly(p)])), seen: state, accepted: sure(), refused: refused(), home: publishers.get(read.HOME)?.replaced }), state.contracts, ask)
+  const board = () => view ??= table({ publishers: new Map([...publishers].map(([name, p]) => [name, honestly(p)])), seen: state, accepted: sure(), refused: refused(), home: publishers.get(read.HOME)?.replaced })
+  const feed = ask => page(board(), state.contracts, ask)
   let adds = []
   const many = () => { adds = adds.filter(t => t > now() - 60); return adds.length >= ADDS && [429, { error: 'Too many requests. Try again in a minute' }] }
   /** A document that has no name, from somebody who only wants to hand over proofs. They can say who has published the rules. */
@@ -481,6 +483,7 @@ export async function open(folder) {
     return [200, said]
   }
 
+  const picture = fs.readFileSync(path.join(import.meta.dirname, 'link.png'))
   const serve = (port = config.port, host = config.host) => new Promise(done => {
     const server = createServer(async (request, response) => {
       const url = new URL(request.url, 'http://x'), [, kind, cid] = url.pathname.split('/')
@@ -496,8 +499,19 @@ export async function open(folder) {
           for await (const part of request) { parts.push(part); size += part.length; if (size > (kind === 'add' ? 4096 : read.LIMIT)) return json(413, { error: 'Too long' }) }
           return json(...await (kind === 'add' ? add(Buffer.concat(parts).toString()) : send(Buffer.concat(parts), url.searchParams.getAll('name'))))
         }
-        if (!['GET', 'HEAD'].includes(request.method)) return json(405, { error: 'GET /feed, GET /document, GET /ipfs/CID, POST /add or POST /document' })
+        if (!['GET', 'HEAD'].includes(request.method)) return json(405, { error: 'GET /feed, GET /document, GET /ipfs/CID, GET /link/NAME, POST /add or POST /document' })
         if (kind === 'feed') return json(200, feed(Object.fromEntries(url.searchParams)))
+        if (kind === 'link.png' && !cid) return reply(200, 'image/png', picture, 'public, max-age=86400')
+        // A link to share: the preview for a chat, and the way on to the explorer for a person
+        if (kind === 'link') {
+          let q = null
+          try { q = decodeURIComponent(cid || '').toLowerCase() } catch {}
+          if (q === null || !isLink(q) || url.pathname.split('/').length > 3) return json(404, { error: 'Not here' })
+          const host = /^[a-z0-9.-]+(:\d+)?$/i.test(request.headers.host || '') ? request.headers.host : 'localhost'
+          const self = (config.address || (/^(localhost|127\.)/.test(host) ? 'http://' : 'https://') + host).replace(/\/+$/, '')
+          const to = config.explorer.replace(/\/+$/, '') + '/#' + q
+          return reply(200, 'text/html; charset=utf-8', preview(about(board(), state.contracts, q), `${self}/link/${q}`, self + '/link.png', to), 'public, max-age=300', { 'content-security-policy': "default-src 'none'" })
+        }
         const file = kind === 'document' && !cid ? path.join(out, kind) : kind === 'ipfs' && read.isCid(cid || '') ? place(cid) : ''
         if (!file || !fs.existsSync(file)) return json(404, { error: 'Not here' })
         const data = fs.readFileSync(file)

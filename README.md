@@ -47,6 +47,7 @@ curl "https://ethoindex.winterlock.app/document?name=example.org" --data-binary 
 | `/feed?q=transfer` | Search. Also `rule=CID`, `contract=SHA256`, `by=NAME` and `skip=40` |
 | `/document` | Its own document, with every proof that it lists |
 | `/ipfs/CID` | Every block it has, also when the publisher is offline |
+| `/link/NAME` | A link to share. A chat shows what it is about, and a person lands in the explorer. Also with the ID of a rule or a proof, and the address of a contract |
 
 ## Choose what to check
 
@@ -69,6 +70,9 @@ curl "https://ethoindex.winterlock.app/document?name=example.org" --data-binary 
 - `contracts`: addresses whose code it shares, so that others can check too.
 - `hide`: names that it does not show, with everything below them.
 - `space`: megabytes for blocks, 20,000 if you do not say it. When three quarters of it are full, whoever has the most loses blocks first. So nobody can push out the others with many large proofs, and the names in `check` keep everything.
+
+- `address`: where others reach it, like `https://index.example.org`. A link to share names its picture with it. Say it behind a proxy.
+- `explorer`: where a link to share leads, `https://ethotype.eth.limo` if you do not say it.
 
 `port`, `host` and `every` (minutes) are optional.
 
