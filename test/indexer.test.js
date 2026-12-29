@@ -135,6 +135,44 @@ test('the front page lists rules, and one owner cannot fill it', () => {
   for (const cid of page(all, {}, {}).shown) assert.ok(page(all, {}, {}).rules[cid])
 })
 
+test('environments count current rules once and collect starts independently of publisher order', () => {
+  const rule = (cid, model = 'm') => ({ cid, model, label: cid, summary: '' })
+  const place = (from, model = 'm', chain = 'eip155:1') => ({ chain, from, model })
+  const pub = (rules, places = []) => ({ rules, places, proofs: [] })
+  const list = [
+    ['chain.eth', pub([], [place(0), place(10), place(15, ''), place(20, 'unused')])],
+    ['z.eth', pub([rule('r'), rule('s'), rule('t', 'other')], [place(2), place(10)])],
+    ['a.eth', pub([rule('r')], [place(3, 'm', 'test:chain')])],
+    ['old.eth', { ...pub([rule('old'), rule('bad', 'withdrawn')]), replaced: [{ old: 'old', by: 'r', kind: 'outdated' }] }],
+    ['peer.eth', { ...pub([rule('peer')], [place(99)]), indexer: true }],
+    ['bafyrei' + 'a'.repeat(52), pub([rule('no-name')], [place(98)])]
+  ]
+  const seen = { rules: { old: { by: 'old.eth', model: 'm' }, r: { by: 'z.eth' } }, proofs: {} }
+  for (const publishers of [new Map(list), new Map(list.reverse())]) {
+    const all = table({ publishers, seen, accepted: new Set(), refused: new Set(), home: [{ old: 'withdrawn', kind: 'wrong' }] })
+    const front = page(all, {}, {})
+    assert.deepEqual(front.models, {
+      m: { rules: 2, by: ['a.eth', 'z.eth'], chains: { 'eip155:1': [0, 2, 10], 'test:chain': [3] } },
+      other: { rules: 1, by: ['z.eth'], chains: {} }
+    })
+    for (const ask of [{ by: 'a.eth' }, { rule: 'r' }, { q: 'a' }, { contract: 'x' }, { skip: 40 }])
+      assert.deepEqual(page(all, {}, ask).models, {})
+    for (const [rule, model] of [['old', 'm'], ['bad', 'withdrawn'], ['r', 'm']])
+      assert.equal(page(all, {}, { rule }).rules[rule].model, model)
+  }
+})
+
+test('the first 40 environments are ranked by rule count and then ID', () => {
+  const rules = Array.from({ length: 41 }, (_, i) => ({ cid: 'r' + i, label: 'a', summary: '', model: 'm' + (50 - i) }))
+  rules.push({ ...rules[0], cid: 'extra' })
+  const publishers = new Map([['large.eth', { rules, proofs: [] }]])
+  const all = table({ publishers, seen: { rules: {}, proofs: {} }, accepted: new Set(), refused: new Set() })
+  const front = page(all, {}, {})
+  assert.equal(front.shown.length, 3)
+  assert.deepEqual(Object.keys(front.models), ['m50', ...Array.from({ length: 39 }, (_, i) => 'm' + (10 + i))])
+  assert.equal(all.models.get('m49').rules, 1, 'a direct link can still describe it')
+})
+
 test('a proof that somebody lists for another contract shows up only where it belongs', async () => {
   const at = ports.pop(), back = await serve(host, at), other = sha(Buffer.from('6099', 'hex'))
   // The same good proof, but the list says that it is about a contract nobody has proven

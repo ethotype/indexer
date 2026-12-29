@@ -43,11 +43,25 @@ curl "https://ethoindex.winterlock.app/document?name=example.org" --data-binary 
 
 | | |
 |---|---|
-| `/feed` | Rules, new proofs and publishers |
+| `/feed` | Current rules, new proofs, publishers and the environments the rules use |
 | `/feed?q=transfer` | Search. Also `rule=CID`, `contract=SHA256`, `by=NAME` and `skip=40` |
 | `/document` | Its own document, with every proof that it lists |
 | `/ipfs/CID` | Every block it has, also when the publisher is offline |
-| `/link/NAME` | A link to share. A chat shows what it is about, and a person lands in the explorer. Also with the ID of a rule or a proof, and the address of a contract |
+| `/link/NAME` | A link to share. A chat shows what it is about, and a person lands in the explorer. Also accepts a rule, proof or model CID, a contract address or a runtime hash |
+
+The first page lists rule IDs in `shown`, newest first, up to three per owner. Search filters this list too. A rule can appear before anyone has proved it. Look up its details in `rules[ID]`. The `model` field names the environment by CID. It is empty if the original model of a replaced rule is unknown.
+
+The unfiltered first page also lists up to 40 environments in `models`, most distinct current rules first, then by CID. For example, one entry at `models[CID]` could be
+
+```json
+{
+  "rules": 4,
+  "by": ["dex.example.org", "lending.example.org", "wallet.example.org"],
+  "chains": { "eip155:1": [1746612311, 1764798551, 1765290071, 1767747671] }
+}
+```
+
+`by` lists the named publishers of those rules. Each chain lists the distinct version starts that named publishers give for this model in their `places` rows, in Unix seconds, earliest first. A proof applies to the version it was written for. A model can have rules without a named chain. Searches, filtered views and subsequent pages return an empty `models` object.
 
 ## Choose what to check
 

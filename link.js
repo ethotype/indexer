@@ -10,13 +10,13 @@ const plain = (text, most) => {
 }
 const short = id => id.length > 20 ? id.slice(0, 8) + '…' + id.slice(-6) : id
 const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
-const HOME = { title: 'Ethotype, an open protocol', text: 'Rules instead of allowlists. A platform publishes what code has to do, any developer proves it, and you check the proof on your own machine.' }
+const HOME = { title: 'Ethotype, an open protocol', text: 'Trust code you have never seen. Platforms publish rules instead of allowlists, developers prove their code keeps them, and nobody stands in between.' }
 
-/** What the explorer has a page for: a name, the ID of a rule or a proof, the address or the hash of a contract. */
+/** What the explorer has a page for: a name, the ID of a rule, proof or model, the address or the hash of a contract. */
 export const isLink = q => isName(q) || isCid(q) || /^(0x[0-9a-f]{40}|[0-9a-f]{64})$/.test(q)
 
 /** Title and text for one of them, from what this indexer lists. The words are those of the explorer. */
-export function about({ proofs, rules, writers }, contracts, q) {
+export function about({ proofs, rules, writers, models }, contracts, q) {
   const label = cid => rules.get(cid)?.label || 'a rule', named = hash => contracts[hash]?.name || 'contract ' + short(hash)
   const says = x => x.claim[0] === 'I' ? (x.checked ? 'Depends on values' : 'Claims to depend on values') : (x.checked ? '' : 'Claims ') + x.claim
   if (isName(q)) {
@@ -30,6 +30,12 @@ export function about({ proofs, rules, writers }, contracts, q) {
   }
   const x = isCid(q) && proofs.find(x => x.cid === q)
   if (x) return { title: `${label(x.rule)} for ${named(x.contract)}`, text: [says(x) + '.', rules.get(x.rule)?.summary, isName(x.by) ? `Published by ${x.by}.` : ''].filter(Boolean).join(' ') }
+  const model = models?.get(q)
+  if (model) {
+    const chains = Object.keys(model.chains).map(chain => chain === 'eip155:1' ? 'Ethereum' : chain)
+    return { title: chains.length ? 'An environment for ' + chains.join(', ') : 'An environment',
+      text: count(model.rules, 'rule') + ' by ' + model.by.join(', ') }
+  }
   const hash = q.startsWith('0x') ? Object.keys(contracts).find(h => contracts[h].address?.toLowerCase() === q) : /^[0-9a-f]{64}$/.test(q) ? q : ''
   const theirs = hash ? proofs.filter(x => x.contract === hash) : []
   if (theirs.length) return { title: contracts[hash]?.name || 'Contract ' + short(q), text: `${count(theirs.length, 'proof')}: ${[...new Set(theirs.map(x => label(x.rule)))].join(', ')}.` }
