@@ -29,7 +29,7 @@ test('a proof that nobody has checked here only claims, and what is unknown gets
   const later = about(board(), contracts, LATER)
   assert.equal(later.title, 'exact-transfer for contract eeeeeeee…eeeeee')
   assert.equal(later.text, 'Claims PASS. Does a transfer move exactly the amount?', 'without a name there is nobody to name')
-  for (const q of ['', 'nobody.eth', 'bafkrei' + 'z'.repeat(52), '0x' + '1'.repeat(40), '9'.repeat(64)]) assert.match(about(board(), contracts, q).text, /^Contracts with proven behaviour/)
+  for (const q of ['', 'nobody.eth', 'bafkrei' + 'z'.repeat(52), '0x' + '1'.repeat(40), '9'.repeat(64)]) assert.match(about(board(), contracts, q).text, /^Rules instead of allowlists/)
   assert.equal(about(board(), contracts, '').title, 'Ethotype, an open protocol')
   assert.deepEqual(['a.eth', R, AT, DAI, 'transfer', '../feed', 'A.eth', '0x12', 'a b.eth'].map(isLink), [true, true, true, true, false, false, false, false, false])
 })

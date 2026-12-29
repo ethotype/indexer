@@ -10,7 +10,7 @@ const plain = (text, most) => {
 }
 const short = id => id.length > 20 ? id.slice(0, 8) + '…' + id.slice(-6) : id
 const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
-const HOME = { title: 'Ethotype, an open protocol', text: 'Contracts with proven behaviour. Publish a rule, prove it for a contract, check it on your own machine.' }
+const HOME = { title: 'Ethotype, an open protocol', text: 'Rules instead of allowlists. A platform publishes what code has to do, any developer proves it, and you check the proof on your own machine.' }
 
 /** What the explorer has a page for: a name, the ID of a rule or a proof, the address or the hash of a contract. */
 export const isLink = q => isName(q) || isCid(q) || /^(0x[0-9a-f]{40}|[0-9a-f]{64})$/.test(q)
