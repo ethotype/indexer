@@ -43,7 +43,7 @@ curl "https://ethoindex.winterlock.app/document?name=example.org" --data-binary 
 
 | | |
 |---|---|
-| `/feed` | New proofs, rules that wait for a proof, and publishers |
+| `/feed` | Rules, new proofs and publishers |
 | `/feed?q=transfer` | Search. Also `rule=CID`, `contract=SHA256`, `by=NAME` and `skip=40` |
 | `/document` | Its own document, with every proof that it lists |
 | `/ipfs/CID` | Every block it has, also when the publisher is offline |

@@ -110,6 +110,8 @@ test('the first one to publish a proof gets the credit, and nobody fills the fro
   assert.deepEqual(front.proofs.map(p => p.by), ['n8.spam.org', 'n7.spam.org', 'n6.spam.org', 'ben.eth', 'ann.eth'])
   assert.deepEqual(front.proofs.map(p => !!p.more), [false, false, true, false, false])
   assert.deepEqual(front.open, ['lonely'])
+  // The rules are on the front page too, with or without a proof, the newest first
+  assert.deepEqual(front.shown, ['lonely', 'r'])
   assert.deepEqual(page(all, {}, { contract: 'dai' }).proofs.map(p => [p.cid, p.by]), [['p1', 'ann.eth']])
   assert.equal(page(all, {}, { q: 'exact ANN' }).total, 1)
   for (const ask of [{ rule: 'r' }, { q: 'exact' }]) assert.equal(page(all, {}, ask).total, 5)
@@ -120,6 +122,19 @@ test('the first one to publish a proof gets the credit, and nobody fills the fro
   // A checked proof goes before one that only came earlier
   assert.equal(page(table({ publishers, seen, accepted: new Set(['p1b']), refused: new Set() }), {}, { contract: 'dai' }).proofs[0].cid, 'p1b')
 })
+test('the front page lists rules, and one owner cannot fill it', () => {
+  const rules = Array.from({ length: 5 }, (_, i) => ({ cid: 'k' + i, label: 'k' + i, summary: '' }))
+  const seen = { proofs: {}, rules: Object.fromEntries([...rules.map((r, i) => [r.cid, { by: `n${i}.big.org`, seen: 10 + i }]), ['old', { by: 'dao.eth', seen: 99, label: 'was' }], ['new', { by: 'dao.eth', seen: 1 }]]) }
+  const publishers = new Map([...rules.map((r, i) => [`n${i}.big.org`, { rules: [r], proofs: [] }]),
+    ['dao.eth', { rules: [{ cid: 'new', label: 'now', summary: 'Pays it?' }], replaced: [{ old: 'old', by: 'new', kind: 'better', reason: '' }], proofs: [] }]])
+  const all = table({ publishers, seen, accepted: new Set(), refused: new Set() })
+  // A rule that was replaced is not news
+  assert.deepEqual(page(all, {}, {}).shown, ['k4', 'k3', 'k2', 'new'])
+  assert.deepEqual(page(all, {}, { q: 'pays' }).shown, ['new'])
+  assert.deepEqual(page(all, {}, { by: 'dao.eth' }).shown, [])
+  for (const cid of page(all, {}, {}).shown) assert.ok(page(all, {}, {}).rules[cid])
+})
+
 test('a proof that somebody lists for another contract shows up only where it belongs', async () => {
   const at = ports.pop(), back = await serve(host, at), other = sha(Buffer.from('6099', 'hex'))
   // The same good proof, but the list says that it is about a contract nobody has proven
