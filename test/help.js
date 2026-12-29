@@ -10,6 +10,7 @@ import { promisify } from 'node:util'
 import * as read from '../read.js'
 import * as write from '../write.js'
 import { createServer } from 'node:http'
+import { open as openIndexer } from '../indexer.js'
 
 import { encode, decode, open, listed, rows, Link } from '../document.js'
 
@@ -55,6 +56,12 @@ export function indexer(name, config) {
     checks() { return this.block(decode(this.document()).checks.cid) },
     listed() { return listed(open(this.document())).map(x => x.cid) }
   }
+}
+// Let the OS choose the port when no other service needs it in advance.
+export async function listen(ctx, folder) {
+  const server = await (await openIndexer(folder)).serve(0, '127.0.0.1')
+  ctx.after(() => server.close())
+  return 'http://127.0.0.1:' + server.address().port
 }
 export async function serve(folder, at) {
   const code = `import {open} from ${JSON.stringify(path.join(here, '../indexer.js'))}; const i = await open(${JSON.stringify(folder)}); await i.serve(${at}); console.log('up')`

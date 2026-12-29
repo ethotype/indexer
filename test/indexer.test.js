@@ -8,7 +8,7 @@ import * as read from '../read.js'
 import * as write from '../write.js'
 import { table, page } from '../feed.js'
 import { decode, encode, open, listed, Link } from '../document.js'
-import { base, here, sha, ports, running, host, rule, proof, publisher, indexer, serve, chain, until, ethereumPort } from './help.js'
+import { base, here, sha, ports, running, host, rule, proof, publisher, indexer, serve, listen, chain, until, ethereumPort } from './help.js'
 
 const size = rule('size'), owner = rule('owner', 'ethotype-rule-v1 storage:0 wallet:signer')
 const good = proof('PASS', size, Buffer.from('6001', 'hex'), 'true'), bad = proof('PASS', size, Buffer.from('6002', 'hex'), 'false')
@@ -152,14 +152,43 @@ test('environments count current rules once and collect starts independently of 
     const all = table({ publishers, seen, accepted: new Set(), refused: new Set(), home: [{ old: 'withdrawn', kind: 'wrong' }] })
     const front = page(all, {}, {})
     assert.deepEqual(front.models, {
-      m: { rules: 2, by: ['a.eth', 'z.eth'], chains: { 'eip155:1': [0, 2, 10], 'test:chain': [3] } },
-      other: { rules: 1, by: ['z.eth'], chains: {} }
+      m: { rules: 2, by: ['a.eth', 'z.eth'], chains: { 'eip155:1': [0, 2, 10], 'test:chain': [3] }, said: [] },
+      other: { rules: 1, by: ['z.eth'], chains: {}, said: [] }
     })
     for (const ask of [{ by: 'a.eth' }, { rule: 'r' }, { q: 'a' }, { contract: 'x' }, { skip: 40 }])
       assert.deepEqual(page(all, {}, ask).models, {})
     for (const [rule, model] of [['old', 'm'], ['bad', 'withdrawn'], ['r', 'm']])
       assert.equal(page(all, {}, { rule }).rules[rule].model, model)
   }
+})
+
+test('model descriptions stay with their publishers, independently of who wrote the rules', () => {
+  const pub = (name, gaps, rules = []) => ({ rules, proofs: [], models: [
+    { cid: 'm', name, gaps, details: 'Only in the document' }, { cid: 'unused', name: 'other' }
+  ] })
+  const publishers = new Map([
+    ['z.eth', pub('machine', 'No gas costs', [{ cid: 'r', model: 'm', label: 'pay', summary: '' }])],
+    ['peer.eth', { ...pub('peer'), indexer: true }],
+    ['bafyrei' + 'a'.repeat(52), pub('anonymous')],
+    ['b.eth', pub('machine', 'No fees')], ['a.eth', pub('interpreter')]
+  ])
+  const all = table({ publishers, seen: { rules: {}, proofs: {} }, accepted: new Set(), refused: new Set() })
+  const front = page(all, {}, {})
+  assert.deepEqual(front.models, { m: { rules: 1, by: ['z.eth'], chains: {}, said: [
+    { by: 'a.eth', name: 'interpreter', summary: '', gaps: '' },
+    { by: 'b.eth', name: 'machine', summary: '', gaps: 'No fees' },
+    { by: 'z.eth', name: 'machine', summary: '', gaps: 'No gas costs' }
+  ] } })
+})
+
+test('a large list of descriptions falls back to documents without dropping individual warnings', () => {
+  const said = Array.from({ length: 2000 }, (_, i) => ({ by: i + '.eth', name: 'machine', summary: '例'.repeat(160), gaps: '例'.repeat(160) }))
+  const m = { rules: 1, by: ['a.eth'], chains: {}, said }
+  const all = { proofs: [], rules: new Map(), writers: [], models: new Map([['m', m]]) }
+  const front = page(all, {}, {})
+  assert.deepEqual(front.models.m, { rules: 1, by: ['a.eth'], chains: {} })
+  assert.equal(m.said.length, 2000)
+  assert.ok(Buffer.byteLength(JSON.stringify(front)) <= read.LIMIT)
 })
 
 test('the first 40 environments are ranked by rule count and then ID', () => {
@@ -187,13 +216,12 @@ test('a proof that somebody lists for another contract shows up only where it be
   assert.ok(listed(open(l.document())).every(x => x.contract !== other), 'nor in the list that others read')
   p.kill(); back.kill()
 })
-test('serves nothing but blocks and its document', async () => {
-  const at = ports.pop(), p = await serve(a.folder, at), get = where => fetch(`http://127.0.0.1:${at}${where}`)
+test('serves nothing but blocks and its document', async ctx => {
+  const url = await listen(ctx, a.folder), get = where => fetch(url + where)
   const block = await get(`/ipfs/${good.cid}?format=raw`)
   assert.equal(block.headers.get('access-control-allow-origin'), '*')
   assert.equal(write.cid(Buffer.from(await block.arrayBuffer())), good.cid)
   for (const where of ['/', '/root', '/state.json', '/ipfs/', '/ipfs/..%2f..%2fstate.json', '/ipfs/../../state.json', '/indexer.json']) assert.equal((await get(where)).status, 404, where)
-  p.kill()
 })
 test('takes no block that does not fit its ID', async () => {
   const folder = path.join(base, 'c/public/ipfs'), was = fs.readFileSync(path.join(folder, good.cid))

@@ -57,11 +57,16 @@ The unfiltered first page also lists up to 40 environments in `models`, most dis
 {
   "rules": 4,
   "by": ["dex.example.org", "lending.example.org", "wallet.example.org"],
-  "chains": { "eip155:1": [1746612311, 1764798551, 1765290071, 1767747671] }
+  "chains": { "eip155:1": [1746612311, 1764798551, 1765290071, 1767747671] },
+  "said": [
+    { "by": "dex.example.org", "name": "evm", "summary": "Executes contract code", "gaps": "Gas costs are omitted" }
+  ]
 }
 ```
 
 `by` lists the named publishers of those rules. Each chain lists the distinct version starts that named publishers give for this model in their `places` rows, in Unix seconds, earliest first. A proof applies to the version it was written for. A model can have rules without a named chain. Searches, filtered views and subsequent pages return an empty `models` object.
+
+`said` lists each publisher's own description, sorted by publisher name. A publisher can describe a model without writing a rule. Missing summaries and gaps are empty strings. Descriptions never change a verdict. Read the publisher's document for `details` or when `said` is absent. Older feeds omit it, as does a feed where the full list for a model would exceed 1 MiB.
 
 ## Choose what to check
 

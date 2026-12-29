@@ -1,10 +1,9 @@
 // Links to share: what a chat shows for a name, a rule, a proof and a contract
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { open } from '../indexer.js'
 import { rows } from '../document.js'
 import { isLink, about, preview } from '../link.js'
-import { ports, host, rule, proof, document, model, Link, indexer, serve, chain, ethereumPort } from './help.js'
+import { ports, host, rule, proof, document, model, Link, indexer, serve, listen, chain, ethereumPort } from './help.js'
 
 const hostPort = ports.pop(), gateways = [`http://127.0.0.1:${hostPort}`], services = [`http://127.0.0.1:${ethereumPort}`]
 await serve(host, hostPort)
@@ -60,17 +59,12 @@ test('the indexer serves the page and the picture, and nothing else under /link'
   const exact = rule('exact'), good = proof('PASS', exact, Buffer.from('6001', 'hex'), 'true')
   chain.records['dao.eth'] = 'ipfs://' + document({
     rules: [{ name: 'exact', rule: new Link(exact), model: new Link(model) }], proofs: rows([good]),
-    places: [{ chain: 'eip155:1', from: 100, model: new Link(model) }, { chain: 'eip155:1', from: 200 }]
+    places: [{ chain: 'eip155:1', from: 100, model: new Link(model) }, { chain: 'eip155:1', from: 200 }],
+    models: [{ model: new Link(model), name: 'machine', summary: 'Executes code', gaps: 'No fees', details: 'Read more here' }]
   })
   const i = indexer('links', { services, titles: services[0], gateways, check: ['dao.eth'] })
   await i.run()
-  // Let the OS choose a free port separately for the direct and proxied cases.
-  async function listen() {
-    const server = await (await open(i.folder)).serve(0, '127.0.0.1')
-    ctx.after(() => server.close())
-    return 'http://127.0.0.1:' + server.address().port
-  }
-  const base = await listen(), get = (at, more) => fetch(base + at, { redirect: 'manual', ...more })
+  const base = await listen(ctx, i.folder), get = (at, more) => fetch(base + at, { redirect: 'manual', ...more })
   assert.equal((await get('/add', { method: 'POST', body: JSON.stringify({ name: 'dao.eth' }) })).status, 200)
   const name = await get('/link/dao.eth'), html = await name.text(), t = tags(html)
   assert.deepEqual([name.status, name.headers.get('content-type'), name.headers.get('content-security-policy')], [200, 'text/html; charset=utf-8', "default-src 'none'"])
@@ -80,7 +74,8 @@ test('the indexer serves the page and the picture, and nothing else under /link'
   assert.equal(tags(await (await get('/link/' + good.cid)).text())['og:description'], 'PASS. Published by dao.eth.')
   const front = await (await get('/feed')).json()
   assert.equal(front.rules[exact].model, model)
-  assert.deepEqual(front.models, { [model]: { rules: 1, by: ['dao.eth'], chains: { 'eip155:1': [100] } } })
+  assert.deepEqual(front.models, { [model]: { rules: 1, by: ['dao.eth'], chains: { 'eip155:1': [100] },
+    said: [{ by: 'dao.eth', name: 'machine', summary: 'Executes code', gaps: 'No fees' }] } })
   const env = tags(await (await get('/link/' + model)).text())
   assert.deepEqual([env['og:title'], env['og:description'], env.refresh],
     ['An environment for Ethereum', '1 rule by dao.eth', '0;url=https://ethotype.eth.limo/#' + model])
@@ -94,6 +89,6 @@ test('the indexer serves the page and the picture, and nothing else under /link'
   assert.equal((await get('/link/dao.eth', { method: 'POST' })).status, 405)
   // Behind a proxy the indexer does not know its own address, so its operator says it
   i.set({ address: 'https://index.example.org/', explorer: 'https://explorer.example.org/' })
-  const proxy = await listen(), told = tags(await (await fetch(proxy + '/link/dao.eth')).text())
+  const proxy = await listen(ctx, i.folder), told = tags(await (await fetch(proxy + '/link/dao.eth')).text())
   assert.deepEqual([told['og:url'], told['og:image'], told.refresh], ['https://index.example.org/link/dao.eth', 'https://index.example.org/link.png', '0;url=https://explorer.example.org/#dao.eth'])
 })
