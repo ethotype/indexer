@@ -181,6 +181,18 @@ test('model descriptions stay with their publishers, independently of who wrote 
   ] } })
 })
 
+test('the feed ignores the reserved model name even for data read by an older parser', () => {
+  const publisher = name => ({ rules: [], proofs: [], models: [{ cid: 'm', name }] })
+  const publishers = new Map([
+    ['rules.eth', { rules: [{ cid: 'r', model: 'm', label: 'pay', summary: '' }], proofs: [] }],
+    ['a.eth', publisher('code-alone')], ['b.eth', publisher('code-alone-2')]
+  ])
+  const all = table({ publishers, seen: { rules: {}, proofs: {} }, accepted: new Set(), refused: new Set() })
+  assert.deepEqual(page(all, {}, {}).models.m.said, [
+    { by: 'b.eth', name: 'code-alone-2', summary: '', gaps: '' }
+  ])
+})
+
 test('a large list of descriptions falls back to documents without dropping individual warnings', () => {
   const said = Array.from({ length: 2000 }, (_, i) => ({ by: i + '.eth', name: 'machine', summary: '例'.repeat(160), gaps: '例'.repeat(160) }))
   const m = { rules: 1, by: ['a.eth'], chains: {}, said }
